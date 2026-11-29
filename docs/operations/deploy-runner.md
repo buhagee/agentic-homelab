@@ -168,3 +168,23 @@ systemctl list-timers qacey-deploy-reconcile.timer --no-pager
   SHA is not on `origin/main`.
 - Failed SHA loop: fix forward with a new commit; the deploy script refuses the
   recorded failed SHA.
+
+## Native reconciliation incident notifications
+
+Native reconciliation is retried every ten minutes even if the platform revision
+has not changed. A failed native reconciliation opens a durable incident in the
+deployment operator's private `~/.local/state/qacey-incidents/state.sqlite`.
+Repeated failures do not enqueue reminders. Two verified successful native
+reconciliations at least 60 seconds apart close the incident and enqueue one
+recovery message. A paused, pending, unrecognised or deferred result is not a
+successful observation. This incident covers the deployment result, not runtime
+availability, proxy health, or Private Relay connectivity.
+
+Notification state is committed before SMTP delivery; undelivered transitions
+are retried on later observations, including deferred updates. Configuration
+errors do not erase queued notifications or affect deployment outcomes. Do not
+delete the incident database to silence alerts. SMTP is not exactly-once: loss
+of an acknowledgement or interruption after acceptance may replay a message.
+This deliberately replaces periodic native-deployment reminders only. Platform
+container health, backup and Oracle alert paths remain unchanged until their
+separate incident lifecycles are implemented and tested.
