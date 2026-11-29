@@ -46,7 +46,8 @@ class NativeDeployHookTests(unittest.TestCase):
             content = content.replace("/mnt/hdd1/qacey/db-backups", str(self.backups))
             self.write(self.repo / "scripts/deploy" / name, content)
         self.write(self.repo / "scripts/lib/alert.sh",
-                   'send_alert() { printf "alert:%s\\n" "$1" >> "$TEST_CALLS"; }\n')
+                   'send_alert() { printf "alert:%s\\n" "$1" >> "$TEST_CALLS"; }\n'
+                   'observe_incident() { printf "incident:%s:%s\\n" "$1" "$2" >> "$TEST_CALLS"; }\n')
         self.write(self.repo / "scripts/lib/platform-env.sh",
                    "load_platform_env() { return 0; }\n")
         self.write(self.repo / "scripts/lib/render-config.sh",
@@ -89,6 +90,7 @@ exit 97
 test "$#" = 2 && test "$1" = apply || exit 96
 test "$(cat "$HOME/.local/state/qacey-deploy/last-good")" = "$2" || exit 95
 printf 'native:%s\\n' "$2" >> "$TEST_CALLS"
+printf '%s\\n' "${NATIVE_OUTPUT:-}"
 exit "$NATIVE_RESULT"
 """, executable=True)
         for prefix in ("immich", "paperless"):
@@ -141,7 +143,7 @@ exit "$NATIVE_RESULT"
         self.assertLess(events.index("health"), events.index("native:"))
         self.assertEqual(events.count("native:"), 1)
         self.assertEqual(events.count("build\n"), 1)
-        self.assertIn("alert:Qacey development update failed", events)
+        self.assertIn("incident:native-deploy:failed", events)
         self.assertNotIn("rolling back", self.log.read_text())
 
     def test_platform_deploy_removes_only_retired_project_containers(self):
@@ -198,6 +200,21 @@ exit "$NATIVE_RESULT"
         result = self.run_deploy(self.base)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.events().count("native:"), 2)
+
+    def test_native_pending_does_not_claim_recovery(self):
+        self.env["NATIVE_OUTPUT"] = "Native development deployment: pending (operator-paused)."
+        result = self.run_deploy(self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("incident:native-deploy:unknown", self.events())
+        self.assertNotIn("incident:native-deploy:healthy", self.events())
+
+    def test_verified_native_reconciliation_reports_healthy(self):
+        for output in ("Native development deployment: applied (verified).",
+                       "Native development deployment: unchanged (inputs-unchanged-no-repair-attempted)."):
+            self.env["NATIVE_OUTPUT"] = output
+            result = self.run_deploy(self.base)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events().count("incident:native-deploy:healthy"), 2)
 
 
 if __name__ == "__main__":

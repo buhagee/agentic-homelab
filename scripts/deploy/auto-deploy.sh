@@ -143,17 +143,23 @@ compose() {
 }
 
 refresh_native_development() {
-  local helper=/usr/local/sbin/qacey-dev-deploy
+  local helper=/usr/local/sbin/qacey-dev-deploy output
   # A separate, explicit bootstrap installs this root-owned boundary. Never run
   # privileged native provisioning directly from this operator-owned checkout.
   if [[ ! -e "$helper" && ! -L "$helper" ]]; then
     return 0
   fi
-  if [[ -x "$helper" ]] && sudo -n "$helper" apply "$SHA"; then
+  if [[ -x "$helper" ]] && output="$(sudo -n "$helper" apply "$SHA")"; then
+    printf '%s\n' "$output"
+    case "$output" in
+      'Native development deployment: applied (verified).'|'Native development deployment: unchanged (inputs-unchanged-no-repair-attempted).')
+        observe_incident native-deploy healthy "Native reconciliation verified for $SHA. This does not attest live application health." ;;
+      *) observe_incident native-deploy unknown "Native update deferred; no recovery claimed." ;;
+    esac
     return 0
   fi
   echo "ERROR: platform $SHA is healthy; native development update requires attention"
-  alert "Qacey development update failed" \
+  observe_incident native-deploy failed \
     "Platform $SHA is healthy. Native updating failed; inspect qacey-dev-deploy status. The platform was not rolled back."
   return 1
 }
