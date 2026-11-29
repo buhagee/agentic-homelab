@@ -170,13 +170,16 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.launcher.main(['openchamber'])
         with patch.object(self.context, 'runtime_selection', return_value=runtime), patch.object(os, 'execve') as execute, patch.object(os, 'chdir'):
             with patch.dict(os.environ, {'OPENCHAMBER_UI_PASSWORD': 'u' * 32, 'OPENCODE_PASSWORD': 'p' * 32,
-                                        'OPENCODE_HOST': 'http://other:4096', 'OPENCODE_PORT': '4096', 'OPENCODE_JWT_SECRET': 'unexpected'}, clear=True):
+                                        'OPENCODE_HOST': 'http://other:4096', 'OPENCODE_PORT': '4096', 'OPENCODE_JWT_SECRET': 'unexpected',
+                                        'TMPDIR': '/tmp', 'TMP': '/tmp', 'TEMP': '/tmp'}, clear=True):
                 self.launcher.main(['openchamber'])
             _, argv, env = execute.call_args.args
         self.assertEqual(argv[-6:], ['serve', '--foreground', '--host', '127.0.0.1', '--port', '3939'])
         self.assertNotIn('--api-only', argv)
         self.assertEqual(env['OPENCHAMBER_OPENCODE_HOSTNAME'], '127.0.0.1')
         self.assertEqual(env['OPENCODE_DISABLE_AUTOUPDATE'], '1')
+        for name in ('TMPDIR', 'TMP', 'TEMP'):
+            self.assertEqual(env[name], '/var/tmp')
         for name in ('OPENCODE_HOST', 'OPENCODE_PORT', 'OPENCODE_SKIP_START', 'OPENCODE_JWT_SECRET'):
             self.assertNotIn(name, env)
         self.assertEqual(env['OPENCHAMBER_UI_PASSWORD'], 'u' * 32)

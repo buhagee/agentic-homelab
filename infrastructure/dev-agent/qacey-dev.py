@@ -70,7 +70,11 @@ def main(argv=None):
         env[name] = value
     runtime = dev_context.runtime_selection(account, record)
     dev_context.private_path(account.home, account.home / '.config/openchamber', directory=True, create=True)
-    env.update(OPENCHAMBER_DATA_DIR=str(account.home / '.config/openchamber'),
+    # PrivateTmp=true gives the service private /var/tmp storage. On Ubuntu
+    # 26.04 /tmp defaults to tmpfs; prefer disk-backed /var/tmp for tools that
+    # honor the conventional temp variables. The launcher rebuilds the env.
+    env.update(TMPDIR='/var/tmp', TMP='/var/tmp', TEMP='/var/tmp',
+               OPENCHAMBER_DATA_DIR=str(account.home / '.config/openchamber'),
                OPENCHAMBER_OPENCODE_HOSTNAME='127.0.0.1',
                OPENCHAMBER_OPENCODE_CWD=str(account.home / 'projects'),
                OPENCODE_BINARY=str(runtime['opencode']), OPENCHAMBER_RELAY_HOST='on',

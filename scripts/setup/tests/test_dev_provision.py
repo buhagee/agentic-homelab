@@ -77,6 +77,7 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(web['Service']['User'], 'dev-agent')
         self.assertEqual(web['Service']['EnvironmentFile'], '/etc/qacey-dev/openchamber.env')
         self.assertEqual(web['Service']['PrivateDevices'], 'true')
+        self.assertEqual(web['Service']['PrivateTmp'], 'true')
         self.assertEqual(web['Service']['ExecStart'], '/usr/local/bin/qacey-dev openchamber')
         self.assertEqual(web['Service']['WorkingDirectory'], '~')
         self.assertIn('dev %% agent', web['Service']['ReadWritePaths'])

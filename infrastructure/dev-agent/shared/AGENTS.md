@@ -53,3 +53,21 @@ adapter status when granted. Check the gateway and the native units separately.
 
 Qacey deployments publish the baseline. Applying configuration, upgrading native
 runtimes and restarting coding services are separate deliberate operations.
+
+## Temporary development artifacts
+
+On hosts with RAM-backed `/tmp`, large integration builds, archives and test
+workspaces can exhaust memory even when individual process RSS is low. The
+managed OpenChamber launcher prefers `/var/tmp` for tools that honor TMPDIR,
+TMP or TEMP. For large scratch work, explicitly use a fresh private directory
+(e.g. `mktemp -d /var/tmp/qacey-work.XXXXXXXX`), after confirming it is on disk.
+Avoid hardcoded `/tmp` for multi-megabyte artifacts. A tool that insists on
+`/tmp` needs the host's disk-backed temporary-storage policy described in
+`docs/operations/openchamber-memory.md`.
+
+Clean up only the scratch directory owned by your finished task after its
+processes exit. Preserve artifacts needed by an active or handed-off task;
+move intentionally retained artifacts to a documented disk-backed project
+location. Do not recursively purge shared temporary storage, delete another
+agent's work, or put credentials in scratch archives. Check free disk space
+before large builds; stop and ask the operator if capacity is insufficient.
