@@ -1,9 +1,10 @@
 """Recovery logic tests. No host service, socket, or container is changed."""
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+import sqlite3
 from unittest.mock import Mock, patch
 
 from test_dev_autodeploy import Fixture, core
-from deployment_host import Watchdog, active_identity, crash_receipt_matches
+from deployment_host import Watchdog, active_identity, crash_receipt_matches, WATCHDOG_INCIDENTS, observe_watchdog_incident
 
 
 def app(pid=43, start=1000, restarts=0, active='active', sub='running', result='success'):
@@ -138,7 +139,7 @@ class WatchdogTests(Fixture):
         self.arm()
         self.receipt()
         self.watch.app.return_value = app(pid=0, active='activating', sub='auto-restart', result='signal')
-        self.assertEqual(self.tick()['status'], 'systemd-transition-no-recovery')
+        self.assertEqual(self.tick()['status'], 'systemd-crash-restart-observed')
         self.watch.app.return_value = app(pid=44, start=2000, restarts=1)
         self.host.unit.return_value = {'active': False}
         self.fail()
@@ -217,3 +218,64 @@ class WatchdogTests(Fixture):
         self.assertFalse(crash_receipt_matches(receipt, baseline, current, 'boot-one', self.now+700))
         current['restarts'] = 0
         self.assertFalse(crash_receipt_matches(receipt, baseline, current, 'boot-one', self.now+2))
+
+    def outbox(self):
+        with closing(sqlite3.connect(self.watch.path.with_name(WATCHDOG_INCIDENTS))) as db:
+            return db.execute('SELECT phase,reason FROM watchdog_outbox ORDER BY id').fetchall()
+
+    def test_automatic_recovery_between_mail_polls_persists_both_transitions(self):
+        self.arm()
+        self.fail()
+        self.tick()
+        self.tick()
+        self.tick()
+        self.assertEqual(self.outbox(), [('failed', 'recovering-hung-application')])
+        self.watch.app.return_value = app(pid=44, start=2000)
+        self.watch.healthy.return_value = {'state': 'healthy', 'reason': 'healthy'}
+        self.tick(60)
+        self.tick(60)
+        self.assertEqual(self.outbox(), [('failed', 'recovering-hung-application'),
+                                        ('recovered', 'automatic')])
+
+    def test_unverified_health_warns_once_but_never_restarts(self):
+        self.arm()
+        self.fail('listener_unverified')
+        for _ in range(8):
+            self.tick()
+        self.assertEqual(self.outbox(), [('failed', 'unverified-health-no-restart')])
+        self.watch.restart_hung.assert_not_called()
+
+    def test_failed_application_not_restarted_after_systemd_exhaustion(self):
+        self.arm()
+        self.watch.app.return_value = app(pid=0, active='failed', sub='failed', result='signal')
+        self.tick()
+        self.tick()
+        self.assertEqual(self.outbox(), [('failed', 'app-failed-manual-review')])
+        self.watch.restart_hung.assert_not_called()
+
+    def test_maintenance_and_new_boot_do_not_create_false_recovery(self):
+        p = self.watch.path.with_name(WATCHDOG_INCIDENTS)
+        def sample(status, now, boot='boot-one', armed=True):
+            observe_watchdog_incident(p, status, boot=boot, now=now, armed=armed)
+        sample('recovering-hung-application', 100)
+        sample('recovered-healthy', 110)
+        sample('maintenance-no-recovery', 140)
+        sample('armed-healthy', 220)
+        sample('armed-healthy', 300, boot='boot-two')
+        self.assertEqual(len(self.outbox()), 1)
+        sample('armed-healthy', 360, boot='boot-two')
+        self.assertEqual(self.outbox(), [('failed', 'recovering-hung-application'),
+                                        ('recovered', 'automatic')])
+        sample('disarmed', 400, boot='boot-two', armed=False)
+        sample('stopped-or-revoked-no-recovery', 460, boot='boot-two', armed=False)
+        self.assertEqual(len(self.outbox()), 2)
+
+    def test_mail_state_failure_does_not_break_recovery(self):
+        with patch('deployment_host.observe_watchdog_incident', side_effect=OSError('disk')):
+            self.arm()
+            self.fail()
+            self.tick()
+            self.tick()
+            self.tick()
+        self.watch.restart_hung.assert_called_once()
+        self.assertTrue(self.watch.load()['armed'])

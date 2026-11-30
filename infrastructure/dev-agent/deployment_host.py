@@ -1,4 +1,5 @@
 """Fixed host boundaries for the native updater; root never executes user runtimes."""
+from contextlib import closing
 import grp
 import hashlib
 import ipaddress
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import sqlite3
 import stat
 import sys
 import time
@@ -555,6 +557,84 @@ def crash_receipt_matches(receipt, baseline, current, boot, now):
         return False
 
 
+WATCHDOG_INCIDENTS = 'watchdog-incidents.sqlite'
+WATCHDOG_HEALTHY = {'monitor-healthy', 'armed-healthy', 'recovered-healthy'}
+WATCHDOG_CONFIRMED = {'recovering-hung-application', 'recovering-crashed-proxy',
+                      'crash-restart-awaiting-authenticated-readiness',
+                      'app-failed-manual-review', 'blocked-disarmed-operator-review',
+                      'systemd-crash-restart-observed'}
+WATCHDOG_SUSPECT = {'health-failure-observed', 'unverified-health-no-restart',
+                    'waiting-for-healthy-baseline'}
+
+
+def observe_watchdog_incident(path, status, *, boot, now, armed, utc=None):
+    """Persist transitions and outbound mail together; never perform SMTP here."""
+    core.parents(path)
+    core.trusted(path.parent, directory=True, private=True)
+    if core.trusted(path, optional=True, private=True) is None:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+    core.trusted(path, private=True)
+    with closing(sqlite3.connect(path, timeout=1.0, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE IF NOT EXISTS watchdog_lifecycle '
+                   '(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS watchdog_outbox '
+                   '(id INTEGER PRIMARY KEY AUTOINCREMENT, phase TEXT NOT NULL, '
+                   'reason TEXT NOT NULL, created_utc INTEGER NOT NULL)')
+        row = db.execute('SELECT payload FROM watchdog_lifecycle WHERE id=1').fetchone()
+        state = (json.loads(row[0]) if row else
+                 dict(open=False, boot=boot, good_since=None, bad_count=0,
+                      last_bad=None, automatic=False))
+        if state['boot'] != boot:
+            state.update(boot=boot, good_since=None, bad_count=0, last_bad=None)
+        event = None
+        if status in WATCHDOG_CONFIRMED:
+            state.update(good_since=None, bad_count=0, last_bad=None)
+            if not state['open']:
+                state.update(open=True, automatic=False)
+                event = ('failed', status)
+        elif status in WATCHDOG_SUSPECT and armed:
+            state['good_since'] = None
+            last = state['last_bad']
+            if last is None or now < last or now - last > FAILURE_WINDOW:
+                state.update(bad_count=1, last_bad=now)
+            elif now - last >= SAMPLE_SPACING:
+                state.update(bad_count=min(3, state['bad_count'] + 1), last_bad=now)
+            if state['bad_count'] >= 3 and not state['open']:
+                state.update(open=True, automatic=False)
+                event = ('failed', status)
+        elif status in WATCHDOG_HEALTHY:
+            state.update(bad_count=0, last_bad=None)
+            if state['open']:
+                if status == 'recovered-healthy':
+                    state['automatic'] = True
+                first = state['good_since']
+                if first is None or now < first or now - first > FAILURE_WINDOW:
+                    state['good_since'] = now
+                elif now - first >= 60:
+                    event = ('recovered', 'automatic' if state['automatic'] else 'healthy-observations')
+                    state.update(open=False, good_since=None, automatic=False)
+        elif status == 'waiting-for-spaced-health-sample':
+            # A too-early sample is neither a new failure nor recovery.
+            state['good_since'] = None
+        else:
+            # Disarm, maintenance, intentional/ambiguous stops and lock-busy
+            # checks do not open or close an incident.
+            state.update(good_since=None, bad_count=0, last_bad=None)
+        if event:
+            db.execute('INSERT INTO watchdog_outbox(phase,reason,created_utc) VALUES (?,?,?)',
+                       (*event, int(time.time() if utc is None else utc)))
+        db.execute('INSERT INTO watchdog_lifecycle VALUES (1,?) '
+                   'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',
+                   (json.dumps(state, sort_keys=True),))
+        db.commit()
+
+
 class Watchdog:
     """Opt-in recovery, fail closed on uncertain state, never start a stopped app.
 
@@ -603,6 +683,14 @@ class Watchdog:
         state['status'] = status
         core.save(self.path, state)
         print('Native watchdog: ' + status + '.')
+        # Mail I/O is outside the recovery lock and service. An unavailable
+        # incident store cannot disable otherwise-valid service recovery.
+        try:
+            observe_watchdog_incident(self.path.with_name(WATCHDOG_INCIDENTS), status,
+                                      boot=self.boot(), now=self.clock(), armed=state['armed'])
+        except Exception as exc:
+            print('Native watchdog: incident recording failed (' + type(exc).__name__ + ').',
+                  file=sys.stderr)
 
     @staticmethod
     def clear_failures(state):
@@ -761,16 +849,22 @@ class Watchdog:
             # Systemd already owns crash restart and stop jobs. Do not race
             # them or discard the previous healthy invocation's evidence.
             self.clear_failures(state)
-            self.persist(state, 'systemd-transition-no-recovery')
+            crash = (state['armed'] and state['baseline']
+                     and app['result'] in CRASH_RESULTS
+                     and app['sub'] == 'auto-restart')
+            self.persist(state, 'systemd-crash-restart-observed' if crash
+                         else 'systemd-transition-no-recovery')
             return
         gateway = self.gateway()
         if not identity or not gateway:
             if arm:
                 raise core.Blocked('watchdog-arm-requires-live-app-and-gateway')
+            failed = state['armed'] and gateway and app['active'] == 'failed'
             state['armed'] = False
             state['baseline'] = None
             self.clear_failures(state)
-            self.persist(state, 'stopped-or-revoked-no-recovery')
+            self.persist(state, 'app-failed-manual-review' if failed
+                         else 'stopped-or-revoked-no-recovery')
             return
         socket = self.host.unit(core.SOCKET)['active']
         if socket:

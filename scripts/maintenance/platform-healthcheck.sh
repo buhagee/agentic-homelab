@@ -21,7 +21,14 @@ for arg in "$@"; do
   esac
 done
 
-load_platform_env "$PLATFORM_DIR" || true
+if load_platform_env "$PLATFORM_DIR"; then
+  # Only the existing root healthcheck owns delivery. No SMTP or secrets in
+  # the independent watchdog, and no native lock held during mail delivery.
+  if [[ $DRY_RUN -eq 0 && $EUID -eq 0 && -f /var/lib/qacey-dev-deploy/watchdog-incidents.sqlite ]]; then
+    /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/maintenance/watchdog_notify.py" ||
+      echo "watchdog incident mail delivery deferred; retained for retry" >&2
+  fi
+fi
 
 EXPECTED=(
   adguard cloudflared crawl4ai crowdsec
