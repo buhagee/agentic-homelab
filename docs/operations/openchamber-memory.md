@@ -112,3 +112,18 @@ operator review; monitor root filesystem capacity and inodes. If rollback is
 needed, save needed scratch files, remove only the new reviewed drop-in,
 reload systemd and reboot in a maintenance window; do not live-unmount.
 Existing disk-backed scratch files are not automatically deleted by rollback.
+
+## Host network readiness override
+
+On this home-server layout, AdGuard owns DNS, `systemd-resolved` is disabled,
+and the Netplan-generated networkd wait-online command's DNS requirement can
+fail despite a routable interface and working host DNS. The operator verified
+the existing IPv4-only wait command on `eno1` before installing the drop-in at
+`/etc/systemd/system/systemd-networkd-wait-online.service.d/90-qacey-ipv4.conf`.
+The reviewed template is kept in
+`infrastructure/deploy/systemd-networkd-wait-online.service.d/90-qacey-ipv4.conf`.
+This is host-specific operator configuration, not a general override to deploy
+on other hosts or Oracle. Do not disable network-online.target or change DNS to
+work around the readiness failure. Verify the actual interface and DNS ownership
+on the target before applying. The existing drop-in requires no reapplication;
+verify zero failed units and DNS after a future planned boot.

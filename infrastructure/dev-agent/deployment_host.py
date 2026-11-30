@@ -477,6 +477,18 @@ class Host:
             else:
                 raise core.Blocked('gateway-not-ready-fix-forward-required')
 
+    def refresh_watchdog_after_restore(self, original, *, managed_restart):
+        # The caller owns the deployment lock and has restored the recorded
+        # ingress. Baseline adoption is observational, not lifecycle authority.
+        # A notification/state/probe failure must not roll back a valid update.
+        try:
+            watch = Watchdog(self.policy, self)
+            if core.trusted(watch.path, optional=True, private=True) is not None:
+                watch.adopt_managed_restore(original, managed_restart=managed_restart)
+        except Exception as exc:
+            print('Native watchdog: managed baseline not adopted (' + type(exc).__name__ + ').',
+                  file=sys.stderr)
+
     def verify_restored(self, original):
         current = self.snapshot()
         for name in core.UNITS:
@@ -729,6 +741,48 @@ class Watchdog:
 
     def snapshot(self, identity, gateway):
         return dict(boot=self.boot(), when=self.clock(), app=identity, gateway=gateway)
+
+    def adopt_managed_restore(self, original, *, managed_restart):
+        """Transfer only an existing verified opt-in to an explicitly restored gateway.
+
+        Called under the native deployment lock, not from ordinary sampling.
+        A manual container replacement, revocation, disarm, failed health
+        observation or changed boot never supplies authority to this method.
+        """
+        state = self.load()
+        baseline = state['baseline']
+        before = original['units'][core.APP]
+        old_gateway = original['containers']
+        if (not state['armed'] or state['failures'] or state['status'] not in ('armed-healthy', 'recovered-healthy')
+                or not baseline or state['boot'] != self.boot() or baseline['boot'] != state['boot']
+                or not original['gateway_active'] or not before['active']
+                or not original['units'][core.SOCKET]['active']
+                or baseline['gateway'] != old_gateway
+                or baseline['app']['pid'] != before['pid']
+                or str(baseline['app']['start']) != str(before['start'])):
+            return False
+        with self.host.web.gateway_lock(self.root):
+            self.host.check_records()
+            current = self.host.snapshot()
+            identity = active_identity(self.app())
+            gateway = self.gateway()
+            after = current['units'][core.APP]
+            if (not identity or not gateway or not current['gateway_active']
+                    or not current['units'][core.SOCKET]['active']
+                    or gateway != current['containers']
+                    or identity['pid'] != after['pid'] or str(identity['start']) != str(after['start'])
+                    or (not managed_restart and identity != baseline['app'])):
+                return False
+            self.host.protected_socket()
+            if (self.healthy()['state'] != 'healthy' or active_identity(self.app()) != identity
+                    or self.gateway() != gateway or self.boot() != state['boot']
+                    or not self.host.unit(core.SOCKET)['active']):
+                return False
+            self.host.protected_socket()
+            state['baseline'] = self.snapshot(identity, gateway)
+            self.clear_failures(state)
+            self.persist(state, 'armed-healthy')
+            return True
 
     def stop_socket(self):
         core.run(['/usr/bin/systemctl', '--job-mode=fail', 'stop', core.SOCKET],

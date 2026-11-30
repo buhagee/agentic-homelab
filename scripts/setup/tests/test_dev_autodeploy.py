@@ -108,6 +108,8 @@ class FakeHost:
         self.calls.append(('health',))
         if self.fail == 'health': raise core.Blocked('application-health-not-ready-fix-forward-required')
     def verify_restored(self, original): self.calls.append(('verify-restored',))
+    def refresh_watchdog_after_restore(self, original, *, managed_restart):
+        self.calls.append(('watchdog-baseline', managed_restart))
     def managed_files(self): return {'installed': '0' * 64}
 
 
@@ -289,6 +291,9 @@ class LifecycleTests(Fixture):
         self.assertTrue(restored['units'][core.PROXY]['active'])
         self.assertTrue(self.host.current['units'][core.PROXY]['active'])
         self.assertTrue(self.host.current['units'][core.TMUX]['active'])
+        self.assertIn(('watchdog-baseline', True), self.host.calls)
+        self.assertLess(self.host.calls.index(('verify-restored',)),
+                        self.host.calls.index(('watchdog-baseline', True)))
 
     def test_busy_unknown_and_process_identity_changes_reset_quiet(self):
         self.quiet()
@@ -342,6 +347,7 @@ class LifecycleTests(Fixture):
         self.assertTrue(self.host.current['gateway_active'])
         self.assertNotIn(('publish',), self.host.calls)
         self.assertFalse(any(c[0] == 'stop-app' for c in self.host.calls))
+        self.assertIn(('watchdog-baseline', False), self.host.calls)
 
     def test_final_fresh_activity_race_restores_ingress_before_any_publication(self):
         self.quiet()

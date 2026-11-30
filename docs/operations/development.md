@@ -310,53 +310,56 @@ Activation is an explicit operator step after reviewing the PR and configuration
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl start qacey-codex-tmux.service qacey-openchamber.service qacey-dev-proxy.socket
+sudo systemctl start qacey-openchamber.service
+# Verify authenticated application/backend readiness before starting the socket.
+sudo systemctl start qacey-dev-proxy.socket
 sudo qacey-dev-web start --verified-oracle-route VERIFIED-ORACLE-SHA256
 sudo qacey-dev-web status
 sudo -iu dev-agent qacey-dev status
 ```
 
-`start` checks the native services and exact socket owner/mode, then recreates
-only this gateway's containers so replaced bind-mounted config files actually
-load. **An explicit gateway start/update disconnects existing browser sessions
-and terminal WebSockets.** Native tmux sessions remain running. Initial `start`
-does not enable native boot startup; after acceptance, opt in deliberately:
+`start` requires OpenChamber and the private proxy socket to be active, checks
+the exact socket owner/mode, and recreates the gateway containers. Explicit
+gateway start/update disconnects browser sessions and terminal WebSockets.
+Existing tmux sessions are independent. After acceptance opt in to boot startup:
 
 ```sh
-sudo systemctl enable qacey-codex-tmux.service qacey-openchamber.service qacey-dev-proxy.socket
+sudo systemctl enable qacey-openchamber.service qacey-dev-proxy.socket
 ```
 
-For native Codex remote control, also enable `qacey-codex.service` if it is part
-of your setup. Its login check requires a signed-in Codex account. Gateway
-containers use `unless-stopped`, respecting an explicit stop. Systemd starts new
-native processes after a reboot. Existing tmux sessions end with the old boot,
-and saved Codex conversations can be resumed in a new session.
-
-After a planned reboot, verify startup and then test the HTTPS sign-in flow:
+The managed tmux server is optional; neither the browser gateway nor the native
+OpenCode backend requires it. Existing tmux sessions end at reboot. Start or
+enable the independent server only if persistent terminal sessions are wanted:
 
 ```sh
-for unit in qacey-openchamber.service qacey-dev-proxy.socket qacey-codex-tmux.service; do
+sudo systemctl start qacey-codex-tmux.service
+sudo systemctl enable qacey-codex-tmux.service  # Optional boot startup
+```
+
+After a planned reboot, verify both required units and HTTPS sign-in:
+
+```sh
+for unit in qacey-openchamber.service qacey-dev-proxy.socket; do
   systemctl is-enabled "$unit"
   systemctl is-active "$unit"
 done
-systemctl is-active qacey-codex.service  # If native Codex remote control is enabled
 sudo qacey-dev-web status
 sudo -u dev-agent curl --fail --silent --show-error --max-time 5 --output /dev/null \
   --unix-socket /run/qacey-dev-proxy/backend.sock http://localhost/health
 ```
 
-Open the HTTPS hostname on your phone, complete IdP MFA, then authenticate to
-OpenChamber with its UI password. Enrol a passkey if desired. OpenCode chat is
-available in the main UI. In the web terminal:
+Open the HTTPS hostname, complete IdP MFA, then authenticate to OpenChamber.
+OpenCode chat and the web terminal work with tmux stopped. To use the optional
+managed tmux server, attach to or create a named session:
 
 ```sh
-qacey-dev codex "$HOME/projects/agentic-homelab"
+tmux -N -S /run/qacey-codex-tmux/server.sock new-session -A -s agentic-homelab \
+  -c "$HOME/projects/agentic-homelab"
 ```
 
-This attaches to a deterministic per-project tmux session, creating it if needed
-on the separately running server. Another attachment to that project shares the
-same session. The client cannot auto-start an unmanaged tmux server; start the
-service if it is unavailable. Choose independent worktrees for concurrent tasks.
+Another attachment with the same name shares the session. Choose independent
+sessions and worktrees for concurrent tasks. Gateway containers use
+`unless-stopped`, respecting a deliberate stop.
 
 ## Switching harnesses and evolving tooling
 
@@ -660,15 +663,43 @@ sudo systemctl stop qacey-openchamber.service
 sudo systemctl stop qacey-codex-tmux.service
 ```
 
-Stopping tmux ends its active Codex processes. Save work first. Stopping OpenChamber also removes the bridge socket and stops its forwarder.
-If OpenChamber fails unexpectedly, the bridge closes. Browser requests cannot
-start either prerequisite of the forwarder. After checking OpenChamber's
-recovery and its managed backend, explicitly restore the bridge:
+Stopping tmux ends its active sessions. Save work first. Stopping OpenChamber
+also removes the bridge socket and stops its forwarder. Disarm an installed
+watchdog before deliberate maintenance and wait for successful native pause.
+For an ambiguous failure that the watchdog cannot safely repair, use independent
+SSH and inspect:
 
 ```sh
-sudo systemctl start qacey-openchamber.service
-sudo systemctl start qacey-dev-proxy.socket
+sudo qacey-dev-deploy watchdog status
+sudo qacey-dev-deploy status
+sudo systemctl show qacey-openchamber.service qacey-dev-proxy.socket \
+  -p Id -p ActiveState -p SubState -p UnitFileState
+sudo journalctl -b -n 100 -u qacey-openchamber.service -u qacey-dev-proxy.socket --no-pager
+sudo qacey-dev-web status
 ```
+
+Do not treat an inactive socket as proof of a crash. Confirm remote access is
+still authorised and not revoked. Disarm the watchdog and pause updates, and
+confirm no interrupted transaction before acting. For an explicitly authorised
+restore of a running application, first verify authenticated OpenChamber and its
+managed backend (sign in through the loopback listener or authorised SSH tunnel).
+The health result must show secure, ready OpenCode with user-env authentication.
+Check the live systemd job queue and any stale guarded recovery file; follow the
+watchdog guard recovery instructions below, not a blind guard deletion.
+
+```sh
+systemctl is-active --quiet qacey-openchamber.service &&
+  sudo systemctl start qacey-dev-proxy.socket &&
+  sudo stat -c '%F %U:%G %a' /run/qacey-dev-proxy/backend.sock
+```
+
+An ordinary socket start can pull the app back in via BindsTo if the app stops
+between the check and start; run this only if the operator deliberately
+authorises that residual risk. Expect a Unix socket with the enrolled
+development user/group and mode 600. Leave ingress closed if verification fails.
+If the gateway was explicitly stopped, only deliberately reauthorise it with
+the normal verified-route start command. Verify HTTPS sign-in and resume only
+after maintenance is complete; rearm only if recovery was previously wanted.
 
 The socket is a late member of `multi-user.target` and binds to OpenChamber.
 Its ordering indicates the app unit has started, not that the HTTP backend is
@@ -781,6 +812,13 @@ transport failures in samples at least 50 seconds apart.** A credential, listene
 version or schema mismatch is not a hang. A recovery is limited to one attempt
 per 30 minutes; interruption, failed verification or ambiguity disarms recovery.
 The app's original systemd failure restart/start limits remain unchanged.
+A managed deployment transfers an already-armed healthy baseline only after
+the originally recorded active app and gateway are restored, both original
+identities match the prior watchdog record, and fresh authenticated health and
+protected socket checks succeed. A pre-publication abort can adopt recreated
+gateway IDs only with the exact same app invocation. No new opt-in is granted,
+the recovery cooldown is retained, and failure to adopt never fails an otherwise
+successful deployment. Check watchdog status after an interrupted deployment.
 
 For the first supervised rollout, apply the native revision through the usual
 verified updater, with the app and gateway offline if necessary. Confirm the
