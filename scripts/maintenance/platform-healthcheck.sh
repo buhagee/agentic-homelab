@@ -45,7 +45,7 @@ if [[ $DRY_RUN -eq 0 && $GATE_ONLY -eq 0 && $EUID -eq 0 ]]; then
   if [[ $ORACLE -eq 1 ]]; then
     [[ -f "$PLATFORM_DIR/.env.oracle" ]] || { echo "Oracle configuration missing" >&2; exit 1; }
     umask 077
-    exec 8>>/run/lock/qacey-oracle-deploy.lock
+    exec 8>>/run/qacey-oracle-deploy.lock
     LOCKED=1
   elif [[ -f /run/lock/qacey-deploy.lock && ! -L /run/lock/qacey-deploy.lock ]]; then
     exec 8</run/lock/qacey-deploy.lock

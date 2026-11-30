@@ -548,6 +548,7 @@ class Deployment:
                 if observation['state'] != 'idle':
                     # Publication has not begun: restore only the saved ingress.
                     self.host.restore_ingress(original)
+                    self.host.refresh_watchdog_after_restore(original, managed_restart=False)
                     self.state['transaction'] = None
                     return self.pending(observation['reason'])
                 if self.host.credentials() != transaction['credentials']:
@@ -562,6 +563,7 @@ class Deployment:
                 if observation['state'] != 'idle':
                     if not recovering:
                         self.host.restore_ingress(original)
+                        self.host.refresh_watchdog_after_restore(original, managed_restart=False)
                         self.state['transaction'] = None
                         return self.pending(observation['reason'])
                     return self.pending('interrupted-update-' + observation['reason'])
@@ -580,6 +582,7 @@ class Deployment:
                 self.persist()
                 self.host.restore_ingress(original)
                 self.host.verify_restored(original)
+                self.host.refresh_watchdog_after_restore(original, managed_restart=True)
             self.state.update(applied_revision=transaction['revision'], applied_digest=transaction['digest'],
                               status='applied', reason='verified', transaction=None, quiet=None,
                               managed_files=self.host.managed_files())

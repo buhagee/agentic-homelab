@@ -40,7 +40,7 @@ cd "$REPO_ROOT"
 # is local to this VPS and is never removed while either participant runs.
 previous_umask="$(umask)"
 umask 077
-exec 8>>/run/lock/qacey-oracle-deploy.lock
+exec 8>>/run/qacey-oracle-deploy.lock
 umask "$previous_umask"
 flock -x 8
 

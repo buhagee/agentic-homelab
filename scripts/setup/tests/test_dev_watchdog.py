@@ -279,3 +279,65 @@ class WatchdogTests(Fixture):
             self.tick()
         self.watch.restart_hung.assert_called_once()
         self.assertTrue(self.watch.load()['armed'])
+
+    def restore_snapshot(self, identity, gateway):
+        return {'units': {core.APP: {'active': True, 'pid': identity['pid'],
+                                     'start': str(identity['start'])},
+                          core.SOCKET: {'active': True}},
+                'gateway_active': True, 'containers': gateway}
+
+    def test_managed_restore_transfers_existing_armed_baseline(self):
+        self.arm()
+        old = self.restore_snapshot(active_identity(app()), self.watch.gateway.return_value)
+        state = self.watch.load()
+        state['last_attempt'] = 500
+        core.save(self.watch.path, state)
+        self.watch.app.return_value = app(pid=44, start=2000)
+        self.watch.gateway.return_value = {'oauth': 'new-one', 'adapter': 'new-two'}
+        self.host.snapshot.return_value = self.restore_snapshot(
+            active_identity(self.watch.app.return_value), self.watch.gateway.return_value)
+        self.assertTrue(self.watch.adopt_managed_restore(old, managed_restart=True))
+        state = self.watch.load()
+        self.assertTrue(state['armed'])
+        self.assertEqual(state['last_attempt'], 500)
+        self.assertEqual(state['baseline']['gateway'], self.watch.gateway.return_value)
+        self.assertEqual(state['baseline']['app']['pid'], 44)
+        self.assertTrue(self.tick()['armed'])
+        self.watch.restart_hung.assert_not_called()
+        self.watch.guarded_restore.assert_not_called()
+
+    def test_aborted_update_adopts_only_unchanged_app_invocation(self):
+        self.arm()
+        old = self.restore_snapshot(active_identity(app()), self.watch.gateway.return_value)
+        self.watch.gateway.return_value = {'oauth': 'new-one', 'adapter': 'new-two'}
+        self.watch.app.return_value = app(pid=44, start=2000)
+        self.host.snapshot.return_value = self.restore_snapshot(
+            active_identity(self.watch.app.return_value), self.watch.gateway.return_value)
+        self.assertFalse(self.watch.adopt_managed_restore(old, managed_restart=False))
+        self.watch.app.return_value = app()
+        self.host.snapshot.return_value = self.restore_snapshot(
+            active_identity(app()), self.watch.gateway.return_value)
+        self.assertTrue(self.watch.adopt_managed_restore(old, managed_restart=False))
+
+    def test_managed_restore_never_grants_new_opt_in_or_adopts_revoked_gateway(self):
+        self.arm()
+        old = self.restore_snapshot(active_identity(app()), self.watch.gateway.return_value)
+        self.watch.command('disarm')
+        self.assertFalse(self.watch.adopt_managed_restore(old, managed_restart=True))
+        self.assertFalse(self.watch.load()['armed'])
+        self.arm()
+        self.host.snapshot.return_value = self.restore_snapshot(active_identity(app()), self.watch.gateway.return_value)
+        self.watch.gateway.return_value = None
+        self.assertFalse(self.watch.adopt_managed_restore(old, managed_restart=True))
+        self.watch.restart_hung.assert_not_called()
+        self.watch.guarded_restore.assert_not_called()
+
+    def test_managed_restore_requires_original_baseline_and_fresh_health(self):
+        self.arm()
+        old = self.restore_snapshot(active_identity(app()), self.watch.gateway.return_value)
+        self.host.snapshot.return_value = self.restore_snapshot(active_identity(app()), self.watch.gateway.return_value)
+        wrong = self.restore_snapshot(active_identity(app()), {'oauth': 'other', 'adapter': 'other'})
+        self.assertFalse(self.watch.adopt_managed_restore(wrong, managed_restart=True))
+        self.fail()
+        self.assertFalse(self.watch.adopt_managed_restore(old, managed_restart=True))
+        self.assertEqual(self.watch.load()['baseline']['gateway'], old['containers'])
