@@ -209,3 +209,6 @@ jobs:
               echo "Systemd $mode stopped retrying after $starts starts ($result): PASS"
             fi
           done
+      - name: Verify crash evidence and guarded proxy recovery in systemd
+        if: runner.environment == 'github-hosted'
+        run: bash scripts/testing/check-watchdog-systemd.sh --ci-fixture

@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample Qacey native development health independently
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=qacey-dev-watchdog.service
+
+[Install]
+WantedBy=timers.target

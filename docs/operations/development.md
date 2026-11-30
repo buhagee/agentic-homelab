@@ -768,3 +768,73 @@ the standard native installation or automatic updates.
 - [systemd unit relationships](https://www.freedesktop.org/software/systemd/man/257/systemd.unit.html)
 - [systemd socket dependencies](https://www.freedesktop.org/software/systemd/man/257/systemd.socket.html)
 - [systemd socket proxy](https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html)
+
+
+## Optional independent native watchdog
+
+The watchdog is installed only from the applied root-owned native revision and
+is not activated by an automatic deployment. It uses the updater's authenticated
+health probe, immutable managed-file checks and deployment lock, plus the gateway
+lock. It is not a provider/session activity probe. **Arming authorises interruption
+of active coding work if the same verified application invocation has three
+transport failures in samples at least 50 seconds apart.** A credential, listener,
+version or schema mismatch is not a hang. A recovery is limited to one attempt
+per 30 minutes; interruption, failed verification or ambiguity disarms recovery.
+The app's original systemd failure restart/start limits remain unchanged.
+
+For the first supervised rollout, apply the native revision through the usual
+verified updater, with the app and gateway offline if necessary. Confirm the
+managed application and proxy units include the start guard and stop hooks. Start
+the app, check its authenticated backend, restore the private socket and gateway,
+and verify browser access. Keep independent administrative SSH available. When
+ready, resume the native updater (the watchdog does nothing while it is paused
+or a transaction is open), then install and start monitoring:
+
+```sh
+sudo qacey-dev-deploy watchdog install
+sudo systemctl enable --now qacey-dev-watchdog.timer
+sudo qacey-dev-deploy watchdog status
+sudo journalctl -u qacey-dev-watchdog.service -n 30 --no-pager
+```
+
+Only after the monitor has been verified, explicitly arm recovery:
+
+```sh
+sudo qacey-dev-deploy watchdog arm
+```
+
+**Before deliberate raw systemctl or Docker stops, disarm first and wait for the
+command to succeed.** Use the normal gateway stop procedure for revocation;
+the shared gateway lock prevents overlapping restore/revoke operations. Use
+native pause for maintenance; it clears the last healthy baseline. The watchdog
+never starts an inactive application, re-creates stopped gateway containers or
+resets systemd start limits. A healthy running gateway and protected socket are
+required to arm. A restart of the app without the socket active can recover that
+socket only if a root socket stop hook captured the exact prior same-boot failed
+invocation and the subsequent automatic restart counter advanced. If this
+cannot be proved, the bridge stays closed; use manual recovery. A raw socket
+stop concurrent with an app crash cannot itself encode operator intent: the
+explicit disarm/revocation protocol is required. Do not infer intent from status.
+
+During socket-only repair a root-owned /run/qacey-dev-proxy-restore.guard is
+created. The app's systemd condition prevents a stopped app being pulled back in
+by BindsTo; the socket's pre-start hook verifies the exact active invocation.
+The protected socket, authenticated health and unchanged gateway IDs are checked
+again. A failed repair closes the socket. If even closing it fails, the guard
+remains, preventing a new app start until an operator investigates. Do not delete
+the guard to force a start: first disarm, inspect systemd jobs and journal, ensure
+no recovery or update is running, stop the socket and only then remove the guard
+from the independent administrative terminal. Reboot also removes /run guards.
+
+Disabling the timer and disarming are distinct; use both to withdraw opt-in:
+
+```sh
+sudo qacey-dev-deploy watchdog disarm
+sudo systemctl disable --now qacey-dev-watchdog.timer
+```
+
+Watchdog outcomes are in its private state and journal. Native deployment mail
+incidents are separate; watchdog-specific mail and relay healing are not yet
+wired into the notification system. Test the crash and guarded restore paths in
+an isolated systemd fixture before production arming, and verify on the actual
+host version. Do not intentionally crash a production coding session.

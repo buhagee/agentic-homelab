@@ -492,3 +492,360 @@ class Host:
             self.protected_socket()
         if original['gateway_active']:
             self.gateway_readiness(self.containers())
+
+
+
+# Independent supervision uses the same root-owned updater, verified records and
+# native lock. It does not run from a coding account or user-owned checkout.
+WATCHDOG_STATE = 'watchdog.json'
+GUARD = 'run/qacey-dev-proxy-restore.guard'
+STOP_RECEIPT = 'run/qacey-dev-proxy-stop.json'
+RECOVERY_COOLDOWN = 1800
+SAMPLE_SPACING = 50
+FAILURE_WINDOW = 600
+CRASH_RESULTS = {'exit-code', 'signal', 'core-dump', 'watchdog', 'timeout', 'oom-kill'}
+
+
+def parse_watchdog_app(raw, policy):
+    values = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition('=')
+        if not sep or key in values:
+            raise core.Blocked('watchdog-systemd-inspection-invalid')
+        values[key] = value
+    if (values.get('LoadState') != 'loaded'
+            or values.get('FragmentPath') != '/etc/systemd/system/' + core.APP
+            or values.get('DropInPaths') or values.get('User') != policy['user']
+            or values.get('Group') != policy['user']
+            or values.get('UnitFileState') in ('masked', 'masked-runtime')):
+        raise core.Blocked('watchdog-unmanaged-application')
+    for key in ('MainPID', 'ExecMainStartTimestampMonotonic', 'NRestarts'):
+        if not values.get(key, '').isdigit():
+            raise core.Blocked('watchdog-systemd-inspection-invalid')
+    return dict(active=values.get('ActiveState'), sub=values.get('SubState'),
+                pid=int(values['MainPID']), start=int(values['ExecMainStartTimestampMonotonic']),
+                restarts=int(values['NRestarts']), result=values.get('Result'),
+                invocation=values.get('InvocationID', ''))
+
+
+def active_identity(app):
+    if (app['active'] != 'active' or app['sub'] != 'running' or app['pid'] <= 0
+            or app['start'] <= 0 or not re.fullmatch(r'[0-9a-f]{32}', app['invocation'])):
+        return None
+    return {key: app[key] for key in ('pid', 'start', 'restarts', 'invocation')}
+
+
+def crash_receipt_matches(receipt, baseline, current, boot, now):
+    if not isinstance(receipt, dict) or not isinstance(baseline, dict):
+        return False
+    try:
+        stopped = receipt['app']
+        old = baseline['app']
+        return (receipt['boot'] == baseline['boot'] == boot
+                and baseline['when'] < receipt['when'] <= now
+                and now - receipt['when'] <= FAILURE_WINDOW
+                and stopped['start'] == old['start']
+                and stopped['pid'] == 0
+                and stopped['result'] in CRASH_RESULTS
+                and (stopped['active'] == 'failed'
+                     or (stopped['active'], stopped['sub']) == ('activating', 'auto-restart'))
+                and current['start'] != old['start']
+                and current['restarts'] > old['restarts'])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+class Watchdog:
+    """Opt-in recovery, fail closed on uncertain state, never start a stopped app.
+
+    The explicit operator maintenance protocol is mandatory: disarm before
+    raw unit/container stops, or use the gateway stop command to revoke browser
+    access. A socket stop simultaneous with an app crash cannot by itself
+    distinguish the operator's intent. A failed or interrupted recovery is
+    latched disarmed; the ordinary systemd crash restart policy is unchanged.
+    """
+    def __init__(self, policy, host, *, clock=time.monotonic):
+        self.policy = policy
+        self.host = host
+        self.root = core.HOST_ROOT
+        self.path = self.root / core.STATE / WATCHDOG_STATE
+        self.guard = self.root / GUARD
+        self.receipt = self.root / STOP_RECEIPT
+        self.clock = clock
+
+    def boot(self):
+        return (self.root / 'proc/sys/kernel/random/boot_id').read_text().strip()
+
+    def app(self):
+        fields = ('LoadState,UnitFileState,FragmentPath,DropInPaths,User,Group,ActiveState,SubState,'
+                  'MainPID,ExecMainStartTimestampMonotonic,NRestarts,Result,InvocationID')
+        raw = core.run(['/usr/bin/systemctl', 'show', '--no-pager', '-p', fields, core.APP],
+                       'watchdog-app-inspection', timeout=10).stdout
+        return parse_watchdog_app(raw, self.policy)
+
+    def load(self):
+        default = dict(schema=1, armed=False, boot=None, baseline=None, failures=0,
+                       first_failure=None, last_failure=None, last_attempt=None, status='disarmed')
+        core.parents(self.path)
+        if core.trusted(self.path, optional=True, private=True) is None:
+            return default
+        state = core.json_load(self.path, private=True)
+        if (not isinstance(state, dict) or set(state) != set(default) or state['schema'] != 1
+                or type(state['armed']) is not bool or type(state['failures']) is not int
+                or not 0 <= state['failures'] <= 3
+                or state['baseline'] is not None and not isinstance(state['baseline'], dict)
+                or any(state[key] is not None and type(state[key]) not in (int, float)
+                       for key in ('first_failure', 'last_failure', 'last_attempt'))):
+            raise core.Blocked('watchdog-state-invalid')
+        return state
+
+    def persist(self, state, status):
+        state['status'] = status
+        core.save(self.path, state)
+        print('Native watchdog: ' + status + '.')
+
+    @staticmethod
+    def clear_failures(state):
+        state.update(failures=0, first_failure=None, last_failure=None)
+
+    def record_socket_stop(self):
+        # Never wait for the deployment lock from a systemd lifecycle hook.
+        # The root-owned receipt records facts, not inferred user intent.
+        core.save(self.receipt, dict(boot=self.boot(), when=self.clock(), app=self.app()))
+
+    def admit_guarded_socket(self):
+        # The socket's ExecStartPre runs this while the parent holds the locks.
+        # No app start, secret read, state mutation or network request here.
+        expected = core.json_load(self.guard, private=True)
+        if expected != dict(boot=self.boot(), app=active_identity(self.app())) or expected.get('app') is None:
+            raise core.Blocked('guarded-proxy-application-changed')
+
+    def verify(self, deployment):
+        self.host.check_records()
+        self.host.verify_managed(deployment['managed_files'])
+        # Recovery is never enabled against an old unit/worker combination.
+        app = self.root / 'etc/systemd/system' / core.APP
+        socket = self.root / 'etc/systemd/system' / core.SOCKET
+        if ('ConditionPathExists=!/run/qacey-dev-proxy-restore.guard' not in app.read_text()
+                or 'proxy-admission' not in socket.read_text()
+                or 'proxy-stopped' not in socket.read_text()):
+            raise core.Blocked('watchdog-managed-units-not-deployed')
+
+    def gateway(self):
+        containers = self.host.containers()
+        return {name: value['id'] for name, value in containers.items()} if (
+            set(containers) == {'oauth', 'adapter'} and all(value['running'] for value in containers.values())) else None
+
+    def healthy(self):
+        return self.host.probe(health_only=True, budget=12.0)
+
+    def snapshot(self, identity, gateway):
+        return dict(boot=self.boot(), when=self.clock(), app=identity, gateway=gateway)
+
+    def stop_socket(self):
+        core.run(['/usr/bin/systemctl', '--job-mode=fail', 'stop', core.SOCKET],
+                 'watchdog-close-proxy', timeout=45)
+        if self.host.unit(core.SOCKET)['active']:
+            raise core.Blocked('watchdog-proxy-did-not-stop')
+
+    def guarded_restore(self, identity, gateway):
+        # BindsTo is retained. While the guard exists, the app unit's
+        # ConditionPathExists prevents a new app start, and socket admission
+        # checks the exact already-active invocation. No ignore-dependencies.
+        if (identity is None or self.gateway() != gateway or not gateway
+                or active_identity(self.app()) != identity
+                or self.host.unit(core.SOCKET)['active']):
+            raise core.Blocked('watchdog-proxy-intent-or-invocation-changed')
+        if core.trusted(self.guard, optional=True, private=True) is not None:
+            raise core.Blocked('watchdog-stale-start-guard-review-required')
+        core.save(self.guard, dict(boot=self.boot(), app=identity))
+        try:
+            self.admit_guarded_socket()
+            core.run(['/usr/bin/systemctl', '--job-mode=fail', 'start', core.SOCKET],
+                     'watchdog-restore-proxy', timeout=35)
+            if not self.host.unit(core.SOCKET)['active']:
+                raise core.Blocked('watchdog-proxy-not-active')
+            self.host.protected_socket()
+            if (active_identity(self.app()) != identity or self.gateway() != gateway
+                    or self.healthy()['state'] != 'healthy'):
+                raise core.Blocked('watchdog-proxy-postcheck-failed')
+        except Exception:
+            # Do not remove the start guard if a timed-out start may still be
+            # queued. Close the socket first; if that also fails, preserve the
+            # guard for operator review. The watchdog was already disarmed.
+            self.stop_socket()
+            self.guard.unlink()
+            raise
+        self.guard.unlink()
+
+    def restart_hung(self, identity, gateway):
+        self.stop_socket()
+        if active_identity(self.app()) != identity or self.gateway() != gateway:
+            raise core.Blocked('watchdog-restart-intent-or-invocation-changed')
+        # try-restart cannot start an inactive unit. A concurrent conflicting
+        # systemd job must fail, never be replaced by a watchdog operation.
+        core.run(['/usr/bin/systemctl', '--job-mode=fail', 'try-restart', core.APP],
+                 'watchdog-restart-active-app', timeout=80)
+        deadline = self.clock() + 60
+        while self.clock() < deadline:
+            app = self.app()
+            current = active_identity(app)
+            if app['active'] in ('inactive', 'failed'):
+                break
+            if current and current != identity and self.healthy()['state'] == 'healthy':
+                self.guarded_restore(current, gateway)
+                return current
+            time.sleep(2)
+        raise core.Blocked('watchdog-app-not-ready-manual-recovery-required')
+
+    def install(self, deployment):
+        if deployment['transaction'] is not None or not deployment['applied_revision']:
+            raise core.Blocked('watchdog-install-requires-complete-native-deployment')
+        self.verify(deployment)
+        source = core.Source(self.policy).checkout(deployment['applied_revision'], recovery=True)
+        for name in ('qacey-dev-watchdog.service', 'qacey-dev-watchdog.timer'):
+            original = source / 'infrastructure/dev-agent' / name
+            core.parents(original)
+            core.trusted(original)
+            destination = self.root / 'etc/systemd/system' / name
+            data = original.read_bytes()
+            existing = core.trusted(destination, optional=True)
+            if existing is not None and destination.read_bytes() != data:
+                raise core.Blocked('watchdog-unit-drift-review-required')
+            if existing is None:
+                core.atomic(destination, data, 0o644)
+        core.run(['/usr/bin/systemctl', 'daemon-reload'], 'watchdog-install-reload', timeout=20)
+        print('Native watchdog: units installed; timer not enabled.')
+
+    def command(self, operation):
+        deployment = core.load_state()
+        state = self.load()
+        if operation == 'disarm':
+            state['armed'] = False
+            state['baseline'] = None
+            self.clear_failures(state)
+            self.persist(state, 'disarmed')
+            return
+        if operation == 'install':
+            self.install(deployment)
+            return
+        if deployment['paused'] or deployment['transaction'] is not None:
+            if operation == 'arm':
+                raise core.Blocked('watchdog-arm-requires-unpaused-complete-deployment')
+            state['baseline'] = None
+            self.clear_failures(state)
+            self.persist(state, 'maintenance-no-recovery')
+            return
+        if state['boot'] != self.boot():
+            state.update(boot=self.boot(), baseline=None, last_attempt=None)
+            self.clear_failures(state)
+        try:
+            self.verify(deployment)
+            if core.trusted(self.guard, optional=True, private=True) is not None:
+                raise core.Blocked('watchdog-stale-start-guard-review-required')
+            # The normal gateway stop/start command shares this lock, so a
+            # revocation cannot be overwritten by a watchdog restore.
+            with self.host.web.gateway_lock(self.root):
+                self.sample(state, arm=operation == 'arm')
+        except Exception:
+            state['armed'] = False
+            state['baseline'] = None
+            self.clear_failures(state)
+            self.persist(state, 'blocked-disarmed-operator-review')
+            raise
+
+    def sample(self, state, *, arm=False):
+        app = self.app()
+        identity = active_identity(app)
+        if not identity and app['active'] in ('activating', 'deactivating') and not arm:
+            # Systemd already owns crash restart and stop jobs. Do not race
+            # them or discard the previous healthy invocation's evidence.
+            self.clear_failures(state)
+            self.persist(state, 'systemd-transition-no-recovery')
+            return
+        gateway = self.gateway()
+        if not identity or not gateway:
+            if arm:
+                raise core.Blocked('watchdog-arm-requires-live-app-and-gateway')
+            state['armed'] = False
+            state['baseline'] = None
+            self.clear_failures(state)
+            self.persist(state, 'stopped-or-revoked-no-recovery')
+            return
+        socket = self.host.unit(core.SOCKET)['active']
+        if socket:
+            self.host.protected_socket()
+        observation = self.healthy()
+        now = self.clock()
+        baseline = state['baseline']
+        if arm:
+            if not socket or observation['state'] != 'healthy':
+                raise core.Blocked('watchdog-arm-requires-healthy-protected-ingress')
+            state.update(armed=True, baseline=self.snapshot(identity, gateway))
+            self.clear_failures(state)
+            self.persist(state, 'armed-healthy')
+            return
+        if not state['armed']:
+            self.persist(state, 'monitor-healthy' if socket and observation['state'] == 'healthy'
+                         else 'monitor-unhealthy-no-recovery')
+            return
+        if baseline and baseline.get('gateway') != gateway:
+            raise core.Blocked('watchdog-gateway-identity-changed-rearm-required')
+        if not socket:
+            receipt = (core.json_load(self.receipt, private=True)
+                       if core.trusted(self.receipt, optional=True, private=True) is not None else None)
+            if not crash_receipt_matches(receipt, baseline, identity, self.boot(), now):
+                # Missing evidence is not permission to reopen an intentionally
+                # closed bridge. An ambiguous closure always requires review.
+                raise core.Blocked('watchdog-proxy-stop-cause-unverified')
+            if observation['state'] != 'healthy':
+                self.persist(state, 'crash-restart-awaiting-authenticated-readiness')
+                return
+            self.begin_recovery(state, now, 'recovering-crashed-proxy')
+            self.guarded_restore(identity, gateway)
+            self.complete_recovery(state, identity, gateway)
+            return
+        if observation['state'] == 'healthy':
+            state['baseline'] = self.snapshot(identity, gateway)
+            self.clear_failures(state)
+            self.persist(state, 'armed-healthy')
+            return
+        if not baseline or baseline.get('app') != identity:
+            self.clear_failures(state)
+            self.persist(state, 'waiting-for-healthy-baseline')
+            return
+        # Transport timeout/unavailability from the verified local listener is
+        # restartable. Auth, version, listener, schema and other unknown errors
+        # are not evidence of a hung service and never trigger a restart.
+        if observation.get('reason') != 'http_unavailable':
+            self.clear_failures(state)
+            self.persist(state, 'unverified-health-no-restart')
+            return
+        if state['last_failure'] is None or now - state['last_failure'] > FAILURE_WINDOW:
+            self.clear_failures(state)
+        if state['last_failure'] is not None and now - state['last_failure'] < SAMPLE_SPACING:
+            self.persist(state, 'waiting-for-spaced-health-sample')
+            return
+        if not state['failures']:
+            state['first_failure'] = now
+        state['failures'] = min(3, state['failures'] + 1)
+        state['last_failure'] = now
+        if state['failures'] < 3:
+            self.persist(state, 'health-failure-observed')
+            return
+        self.begin_recovery(state, now, 'recovering-hung-application')
+        current = self.restart_hung(identity, gateway)
+        self.complete_recovery(state, current, gateway)
+
+    def begin_recovery(self, state, now, status):
+        if state['last_attempt'] is not None and now - state['last_attempt'] < RECOVERY_COOLDOWN:
+            raise core.Blocked('watchdog-recovery-cooldown-operator-review')
+        # Persist a disarmed latch BEFORE any lifecycle action. Killing this
+        # worker cannot create a repeat recovery or an unjournaled start loop.
+        state.update(armed=False, last_attempt=now)
+        self.persist(state, status)
+
+    def complete_recovery(self, state, identity, gateway):
+        state.update(armed=True, baseline=self.snapshot(identity, gateway))
+        self.clear_failures(state)
+        self.persist(state, 'recovered-healthy')
