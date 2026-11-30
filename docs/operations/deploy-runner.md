@@ -177,8 +177,15 @@ deployment operator's private `~/.local/state/qacey-incidents/state.sqlite`.
 Repeated failures do not enqueue reminders. Two verified successful native
 reconciliations at least 60 seconds apart close the incident and enqueue one
 recovery message. A paused, pending, unrecognised or deferred result is not a
-successful observation. This incident covers the deployment result, not runtime
-availability, proxy health, or Private Relay connectivity.
+successful observation. Contention on the validated shared native
+deployment/watchdog lock is an expected deferral, not a failed deployment:
+`apply` reports pending (`deployment-lock-busy`) without touching the active
+worker's journal or quiet observation. The platform hook also recognises the
+exact older helper's lock-contention error during the transition. Invalid
+locks, permission errors and other failures still alert. Operator pause and
+resume still fail when they cannot acquire the lock; retry them explicitly.
+This incident covers the deployment result, not runtime availability, proxy
+health, or Private Relay connectivity.
 
 Notification state is committed before SMTP delivery; undelivered transitions
 are retried on later observations, including deferred updates. Configuration

@@ -216,6 +216,41 @@ exit "$NATIVE_RESULT"
         self.assertIn("incident:native-deploy:unknown", self.events())
         self.assertNotIn("incident:native-deploy:healthy", self.events())
 
+    def test_lock_busy_reports_unknown_and_retries_without_redeploying(self):
+        cases = (
+            ("Native development deployment: another-native-deployment-is-running", "1"),
+            ("Native development deployment: pending (deployment-lock-busy).", "0"),
+        )
+        for output, rc in cases:
+            with self.subTest(output=output, rc=rc):
+                self.env["NATIVE_OUTPUT"] = output
+                self.env["NATIVE_RESULT"] = rc
+                result = self.run_deploy(self.base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.state / "failed-sha").exists())
+        self.assertEqual(self.events().count("incident:native-deploy:unknown"), 2)
+        self.assertNotIn("incident:native-deploy:failed", self.events())
+        self.assertNotIn("incident:native-deploy:healthy", self.events())
+        self.assertNotIn("build\n", self.events())
+        self.assertNotIn("native development update requires attention", self.log.read_text())
+        self.env["NATIVE_OUTPUT"] = "Native development deployment: unchanged (inputs-unchanged-no-repair-attempted)."
+        self.env["NATIVE_RESULT"] = "0"
+        self.assertEqual(self.run_deploy(self.base).returncode, 0)
+        self.assertIn("incident:native-deploy:healthy", self.events())
+
+    def test_lookalike_lock_errors_are_still_failures(self):
+        for output, rc in (
+                ("Native development deployment: another-native-deployment-is-running", "73"),
+                ("Native development deployment: another-native-deployment-is-running\nother error", "1"),
+                ("Native development deployment: invalid-deployment-lock", "1"),
+                ("sudo: interactive authentication is required", "1")):
+            with self.subTest(output=output, rc=rc):
+                self.env["NATIVE_OUTPUT"] = output
+                self.env["NATIVE_RESULT"] = rc
+                self.assertEqual(self.run_deploy(self.base).returncode, 0)
+        self.assertEqual(self.events().count("incident:native-deploy:failed"), 4)
+        self.assertNotIn("incident:native-deploy:unknown", self.events())
+
     def test_verified_native_reconciliation_reports_healthy(self):
         for output in ("Native development deployment: applied (verified).",
                        "Native development deployment: unchanged (inputs-unchanged-no-repair-attempted)."):
