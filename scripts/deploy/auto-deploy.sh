@@ -122,7 +122,7 @@ fi
 source scripts/lib/alert.sh
 
 alert() {
-  send_alert "$1" "$2" || true
+  observe_incident platform-deploy failed "$1: $2"
 }
 
 die() {
@@ -211,16 +211,21 @@ deploy_stack() {
   render_traefik_dynamic "$PWD" || return 1
   compose pull --ignore-buildable \
     && compose up -d --wait --wait-timeout 300 \
-    && bash scripts/maintenance/platform-healthcheck.sh \
+    && bash scripts/maintenance/platform-healthcheck.sh --gate-only \
     && retire_containers
 }
 
 if [[ "$ALREADY_DEPLOYED" -eq 1 ]]; then
   git checkout --force -B main "$SHA"
   echo "=== Qacey deploy no-op: $SHA already deployed ==="
-  bash scripts/maintenance/platform-healthcheck.sh || die "healthcheck failed for already-deployed SHA $SHA"
+  # The periodic root health monitor owns runtime outage mail. A failing
+  # unchanged-revision health gate is not a separate deployment incident.
+  bash scripts/maintenance/platform-healthcheck.sh --gate-only || {
+    echo "ERROR: healthcheck failed for already-deployed SHA $SHA"; exit 1;
+  }
   retire_containers || die "container retirement failed for already-deployed SHA $SHA"
   printf '%s\n' "$SHA" > "$LAST_GOOD_FILE"
+  observe_incident platform-deploy healthy "Platform reconciliation healthy at $SHA."
   refresh_native_development || :
   exit 0
 fi
@@ -243,6 +248,7 @@ if deploy_stack; then
   printf '%s\n' "$SHA" > "$LAST_GOOD_FILE"
   rm -f "$FAILED_SHA_FILE"
   echo "=== Qacey deploy succeeded: $SHA ==="
+  observe_incident platform-deploy healthy "Platform reconciliation healthy at $SHA."
   # Native state has its own transaction. A failed or deferred native update
   # must never enter the platform rollback path below.
   refresh_native_development || :

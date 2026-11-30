@@ -201,6 +201,14 @@ exit "$NATIVE_RESULT"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.events().count("native:"), 2)
 
+    def test_failed_revision_retries_incident_without_deploy(self):
+        target = self.new_target()
+        (self.state / "failed-sha").write_text(target + "\n")
+        result = subprocess.run(["bash", str(self.repo / "scripts/deploy/reconcile.sh")],
+                                env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events().splitlines(), ["incident:platform-deploy:failed"])
+
     def test_native_pending_does_not_claim_recovery(self):
         self.env["NATIVE_OUTPUT"] = "Native development deployment: pending (operator-paused)."
         result = self.run_deploy(self.base)

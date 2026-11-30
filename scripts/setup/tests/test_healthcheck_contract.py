@@ -39,7 +39,7 @@ def stopped_optional_output():
     return "\n".join(lines) + "\n"
 
 
-def run_with_fake_docker(output, fail=False):
+def run_with_fake_docker(output, fail=False, oracle=False, gate_only=False):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         docker = tmp_path / "docker"
@@ -59,7 +59,7 @@ def run_with_fake_docker(output, fail=False):
             "FAKE_DOCKER_FAIL": "1" if fail else "",
         }
         return subprocess.run(
-            ["bash", str(SCRIPT), "--dry-run"],
+            ["bash", str(SCRIPT), "--gate-only" if gate_only else "--dry-run", *(["--oracle"] if oracle else [])],
             capture_output=True,
             text=True,
             env=env,
@@ -99,6 +99,18 @@ class HealthcheckContractTests(unittest.TestCase):
         declared = set(re.findall(r"^  ([A-Za-z0-9_.-]+):\s*$", body, re.M))
         expected, optional = arrays()
         self.assertEqual(set(expected) | set(optional), declared)
+
+    def test_oracle_only_checks_expected_edge_containers(self):
+        output = "wireguard-oracle\tUp\noracle-traefik\tUp\ncrowdsec-oracle\tUp\n"
+        self.assertEqual(run_with_fake_docker(output, oracle=True).stdout.strip(), "")
+        result = run_with_fake_docker(output.replace("oracle-traefik\tUp\n", ""), oracle=True)
+        self.assertIn("MISSING: oracle-traefik", result.stdout)
+        self.assertNotIn("vaultwarden", result.stdout)
+
+    def test_gate_only_preserves_failure_without_mail(self):
+        result = run_with_fake_docker(all_up_output(omit="vaultwarden"), gate_only=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("MISSING: vaultwarden", result.stdout)
 
     def test_units_and_installer_exist(self):
         self.assertIn("OnCalendar=*:0/15", TIMER.read_text(encoding="utf-8"))
