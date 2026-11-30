@@ -185,6 +185,40 @@ are retried on later observations, including deferred updates. Configuration
 errors do not erase queued notifications or affect deployment outcomes. Do not
 delete the incident database to silence alerts. SMTP is not exactly-once: loss
 of an acknowledgement or interruption after acceptance may replay a message.
-This deliberately replaces periodic native-deployment reminders only. Platform
-container health, backup and Oracle alert paths remain unchanged until their
-separate incident lifecycles are implemented and tested.
+Native reconciliation is a separate incident from runtime health. Container
+and platform deployment notification ownership is described below.
+
+## Container and platform deployment incident ownership
+
+The root home healthcheck owns container outage notifications. Deployment health
+gates use `--gate-only` (no email/state writes). Each expected container and
+Docker inspection has its own durable incident; a failed inspection does not
+invent individual container failures. Startup and intentionally stopped optional
+containers are unknown, not recovery. Two healthy observations at least 60s
+apart close an open incident. The health timer samples under the deployment
+lock; SMTP runs outside that lock and drains at most two container transitions
+per scheduled run. A failed SMTP acknowledgement may replay a message; periodic
+reminders are not sent. For deliberate maintenance, stop the health timer first,
+then start it after the intended services have been restored. `--dry-run` is
+read-only and does not deliver mail. Deployment failures use a separate durable
+incident; a known failed revision retries its mail without redeploying. Recovery
+requires a successful platform health gate and two successful reconciliation
+observations. Backup and CrowdSec security notifications remain separate.
+
+### Optional Oracle container health monitor
+
+The edge previously had no equivalent container-health timer in this repository.
+On the Oracle VPS only, from its reviewed checkout containing `.env.oracle`, run:
+
+```sh
+sudo bash scripts/maintenance/install-oracle-healthcheck.sh
+sudo systemctl start qacey-oracle-healthcheck.service
+sudo journalctl -u qacey-oracle-healthcheck.service -n 20 --no-pager
+```
+
+The monitor checks the three existing edge containers, not end-to-end tunnel,
+TLS, public uptime or relay reachability. It uses the same incident machinery,
+Oracle's existing Compose SMTP configuration and independent host-local state.
+Its lock coordinates with the updated Oracle deployment script; stop the timer
+for manual edge maintenance. The home updater does not install or enable the
+Oracle timer. Do not rerun the Oracle stack deployment solely to install it.

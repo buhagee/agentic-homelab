@@ -1,0 +1,7 @@
+[Unit]
+Description=Qacey Oracle edge container incident monitor
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/bash __PLATFORM_DIR__/scripts/maintenance/platform-healthcheck.sh --oracle
+TimeoutStartSec=300s

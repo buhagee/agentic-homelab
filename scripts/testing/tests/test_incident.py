@@ -48,3 +48,20 @@ class IncidentTests(unittest.TestCase):
         self.sample('native-deploy', 'healthy', 660)
         self.assertEqual([m[0] for m in self.mail],
                          ['Qacey native-deploy failed', 'Qacey native-deploy recovered'])
+
+    def test_batch_records_all_failures_before_delivery_and_scopes_flush(self):
+        incident.observe_many(self.db, [('home.container.a', 'failed', 'a'),
+                                        ('home.container.b', 'failed', 'b'),
+                                        ('oracle.container.c', 'failed', 'c')], now=100)
+        incident.drain(self.db, self.mail.append, prefix='home.')
+        self.assertEqual([m[0] for m in self.mail], ['Qacey home.container.a failed', 'Qacey home.container.b failed'])
+        incident.drain(self.db, self.mail.append, prefix='home.')
+        self.assertEqual(len(self.mail), 2)
+        incident.drain(self.db, self.mail.append, prefix='oracle.')
+        self.assertEqual(self.mail[-1][0], 'Qacey oracle.container.c failed')
+        incident.observe_many(self.db, [('home.container.a', 'healthy', 'ok'),
+                                        ('home.container.b', 'unknown', 'unavailable')], now=200)
+        incident.observe_many(self.db, [('home.container.a', 'healthy', 'ok')], now=260)
+        incident.drain(self.db, self.mail.append, prefix='home.')
+        self.assertEqual(self.mail[-1][0], 'Qacey home.container.a recovered')
+        self.assertEqual(len(self.mail), 4)
