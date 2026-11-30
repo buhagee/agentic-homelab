@@ -67,7 +67,7 @@ sample() {
 finish_incidents() {
   if [[ $MONITOR -eq 0 ]]; then return 0; fi
   if [[ ${#samples[@]} -gt 0 ]]; then
-    /usr/bin/python3 -B "$PLATFORM_DIR/scripts/lib/incident.py" --queue-only --batch "${samples[@]}" ||
+    /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/lib/incident.py" --queue-only --batch "${samples[@]}" ||
       echo "Container incident recording failed; retry next observation" >&2
   fi
   if [[ $LOCKED -eq 1 ]]; then
@@ -77,10 +77,10 @@ finish_incidents() {
   # Mail is outside lifecycle admission. Both scopes share the durable
   # transition implementation but have independent keys and host databases.
   if [[ $ORACLE -eq 1 ]]; then
-    /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -B "$PLATFORM_DIR/scripts/lib/incident.py" --flush oracle. ||
+    /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/lib/incident.py" --flush oracle. ||
       echo "Oracle incident delivery deferred" >&2
   elif load_platform_env "$PLATFORM_DIR"; then
-    /usr/bin/timeout --kill-after=5s 90s python3 "$PLATFORM_DIR/scripts/lib/incident.py" --flush home. ||
+    /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/lib/incident.py" --flush home. ||
       echo "Home incident delivery deferred" >&2
     if [[ -f /var/lib/qacey-dev-deploy/watchdog-incidents.sqlite ]]; then
       /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/maintenance/watchdog_notify.py" ||

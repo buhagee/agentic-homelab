@@ -185,9 +185,8 @@ are retried on later observations, including deferred updates. Configuration
 errors do not erase queued notifications or affect deployment outcomes. Do not
 delete the incident database to silence alerts. SMTP is not exactly-once: loss
 of an acknowledgement or interruption after acceptance may replay a message.
-This deliberately replaces periodic native-deployment reminders only. Platform
-container health, backup and Oracle alert paths remain unchanged until their
-separate incident lifecycles are implemented and tested.
+Native reconciliation is a separate incident from runtime health. Container
+and platform deployment notification ownership is described below.
 
 ## Container and platform deployment incident ownership
 
@@ -215,7 +214,7 @@ On the Oracle VPS only, from its reviewed checkout containing `.env.oracle`, run
 sudo bash scripts/maintenance/install-oracle-healthcheck.sh
 sudo systemctl start qacey-oracle-healthcheck.service
 sudo journalctl -u qacey-oracle-healthcheck.service -n 20 --no-pager
-````
+```
 
 The monitor checks the three existing edge containers, not end-to-end tunnel,
 TLS, public uptime or relay reachability. It uses the same incident machinery,

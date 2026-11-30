@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import subprocess
@@ -111,6 +112,59 @@ class HealthcheckContractTests(unittest.TestCase):
         result = run_with_fake_docker(all_up_output(omit="vaultwarden"), gate_only=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("MISSING: vaultwarden", result.stdout)
+
+    def test_timer_records_independent_observations_and_releases_deploy_lock_before_mail(self):
+        # Exercise the real shell control flow against a disposable checkout.
+        # Bypass only the root identity check; substitute paths and fake commands.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "scripts/maintenance/platform-healthcheck.sh"
+            script.parent.mkdir(parents=True)
+            lib = root / "scripts/lib"
+            lib.mkdir()
+            (lib / "platform-env.sh").write_text("load_platform_env() { return 0; }\n")
+            (lib / "alert.sh").touch()
+            lock = root / "deploy.lock"
+            lock.touch()
+            calls = root / "calls"
+            code = SCRIPT.read_text().replace(" && $EUID -eq 0", "")
+            code = code.replace("/run/lock/qacey-deploy.lock", str(lock))
+            code = code.replace("/var/lib/qacey-dev-deploy/watchdog-incidents.sqlite", str(root / "absent"))
+            script.write_text(code)
+            (lib / "incident.py").write_text(
+                f"""import fcntl, json, sys
+with open({str(lock)!r}, 'rb') as f:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquired = True
+    except BlockingIOError:
+        acquired = False
+with open({str(calls)!r}, 'a') as f:
+    f.write(json.dumps([acquired, sys.argv[1:]]) + chr(10))
+"""
+            )
+            docker = root / "docker"
+            docker.write_text("#!/bin/sh\ncat \"$FAKE_DOCKER_OUTPUT\"\n")
+            docker.chmod(0o755)
+            output = root / "docker-output"
+            output.write_text(all_up_output(omit="vaultwarden"))
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FAKE_DOCKER_OUTPUT": str(output)}
+            result = subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            records = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertEqual(len(records), 2)
+            self.assertFalse(records[0][0])
+            args = records[0][1]
+            self.assertEqual(args[:2], ["--queue-only", "--batch"])
+            samples = {k: status for k, status, _ in zip(args[2::3], args[3::3], args[4::3])}
+            self.assertEqual(samples["home.container.vaultwarden"], "failed")
+            self.assertEqual(samples["home.container.traefik"], "healthy")
+            self.assertEqual(records[1], [True, ["--flush", "home."]])
+            calls.unlink()
+            result = subprocess.run(["bash", str(script), "--gate-only"], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(calls.exists())
 
     def test_units_and_installer_exist(self):
         self.assertIn("OnCalendar=*:0/15", TIMER.read_text(encoding="utf-8"))

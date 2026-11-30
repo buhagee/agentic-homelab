@@ -38,8 +38,10 @@ cd "$REPO_ROOT"
 
 # Serialize deployment with the optional Oracle health monitor. The lock
 # is local to this VPS and is never removed while either participant runs.
+previous_umask="$(umask)"
 umask 077
 exec 8>>/run/lock/qacey-oracle-deploy.lock
+umask "$previous_umask"
 flock -x 8
 
 # Required host values. Validate before any container is removed.
