@@ -192,6 +192,38 @@ class PolicyAndBoundaryTests(Fixture):
         with self.assertRaises(core.Blocked):
             with core.deployment_lock(): pass
 
+    def test_apply_lock_contention_defers_without_touching_state(self):
+        self.enrolled()
+        state_path = self.root / core.STATE / 'state.json'
+        state = core.load_state()
+        state['transaction'] = dict(revision=A, digest='d' * 64, phase='starting',
+                                    original=lifecycle(), credentials=dict(native='e' * 64, oauth='f' * 64))
+        core.save(state_path, state)
+        before = state_path.read_bytes()
+        with core.deployment_lock():
+            inode = (self.root / core.STATE / 'deployment.lock').stat()
+            with redirect_stdout(io.StringIO()) as output, \
+                 patch.object(core, 'Deployment', side_effect=AssertionError('must not run updater')):
+                self.assertEqual(core.main(['apply', B]), 0)
+            self.assertEqual(output.getvalue().strip(),
+                             'Native development deployment: pending (deployment-lock-busy).')
+            for action in ('pause', 'resume'):
+                with self.subTest(action=action), self.assertRaises(core.DeploymentLockBusy):
+                    core.main([action])
+            self.assertEqual(state_path.read_bytes(), before)
+            self.assertTrue(os.path.samestat(inode, (self.root / core.STATE / 'deployment.lock').stat()))
+        self.assertEqual(core.load_state(), state)
+
+    def test_invalid_lock_is_not_classified_as_deferral(self):
+        self.enrolled()
+        with core.deployment_lock():
+            pass
+        path = self.root / core.STATE / 'deployment.lock'
+        path.write_text('invalid nonempty lock')
+        with redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(core.Blocked, 'invalid-deployment-lock'):
+            core.main(['apply', A])
+        self.assertNotIn('pending', output.getvalue())
+
     def test_root_user_commands_capture_output_and_drop_inherited_settings(self):
         malicious = dict(GIT_CONFIG_COUNT='9', DOCKER_HOST='tcp://bad', PYTHONPATH='/bad', LD_PRELOAD='/bad', HOME='/bad')
         with patch.dict(os.environ, malicious), patch.object(subprocess, 'Popen') as child, patch.object(os, 'killpg'):

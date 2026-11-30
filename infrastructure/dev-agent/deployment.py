@@ -70,6 +70,10 @@ class Blocked(RuntimeError):
     """Only fixed, nonsecret reason codes may cross the broker boundary."""
 
 
+class DeploymentLockBusy(Blocked):
+    """Expected nonblocking contention on the validated deployment lock."""
+
+
 def trusted(path, *, directory=False, optional=False, private=False):
     try:
         info = path.lstat()
@@ -187,7 +191,7 @@ def deployment_lock():
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Blocked('another-native-deployment-is-running') from None
+            raise DeploymentLockBusy('another-native-deployment-is-running') from None
         if not os.path.samestat(info, path.lstat()):
             raise Blocked('deployment-lock-changed')
         yield
@@ -644,8 +648,8 @@ def main(argv=None):
         try:
             with deployment_lock():
                 controller.command(args.operation)
-        except Blocked as exc:
-            if args.operation != 'check' or str(exc) != 'another-native-deployment-is-running':
+        except DeploymentLockBusy:
+            if args.operation != 'check':
                 raise
             print('Native watchdog: native-deployment-lock-busy-no-recovery.')
         return 0
@@ -656,21 +660,30 @@ def main(argv=None):
         result['transaction_phase'] = state['transaction']['phase'] if state['transaction'] else None
         print(json.dumps(result, sort_keys=True))
         return 0
-    with deployment_lock():
-        if args.action in ('pause', 'resume'):
-            state = load_state()
-            state.update(paused=args.action == 'pause', quiet=None, status='pending',
-                         reason='operator-paused' if args.action == 'pause' else 'awaiting-current-main-trigger')
-            save(HOST_ROOT / STATE / 'state.json', state)
-            print('Native development deployment: ' + state['reason'] + '.')
-            return 0
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        sys.modules['deployment'] = sys.modules[__name__]
-        from deployment_host import Host
-        controller = Deployment(policy, Host(policy))
-        result = controller.apply(args.revision)
-        print('Native development deployment: ' + controller.state['status'] + ' (' + controller.state['reason'] + ').')
-        return result
+    try:
+        with deployment_lock():
+            if args.action in ('pause', 'resume'):
+                state = load_state()
+                state.update(paused=args.action == 'pause', quiet=None, status='pending',
+                             reason='operator-paused' if args.action == 'pause' else 'awaiting-current-main-trigger')
+                save(HOST_ROOT / STATE / 'state.json', state)
+                print('Native development deployment: ' + state['reason'] + '.')
+                return 0
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            sys.modules['deployment'] = sys.modules[__name__]
+            from deployment_host import Host
+            controller = Deployment(policy, Host(policy))
+            result = controller.apply(args.revision)
+            print('Native development deployment: ' + controller.state['status'] + ' (' + controller.state['reason'] + ').')
+            return result
+    except DeploymentLockBusy:
+        # Only scheduled/apply admission is a normal deferral. Administrative
+        # pause/resume must still fail if they did not acquire the lock. Do not
+        # write status, reset quiet samples, or touch another worker's journal.
+        if args.action != 'apply':
+            raise
+        print('Native development deployment: pending (deployment-lock-busy).')
+        return 0
 
 
 if __name__ == '__main__':

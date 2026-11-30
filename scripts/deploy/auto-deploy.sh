@@ -143,20 +143,32 @@ compose() {
 }
 
 refresh_native_development() {
-  local helper=/usr/local/sbin/qacey-dev-deploy output
+  local helper=/usr/local/sbin/qacey-dev-deploy output rc=1
   # A separate, explicit bootstrap installs this root-owned boundary. Never run
   # privileged native provisioning directly from this operator-owned checkout.
   if [[ ! -e "$helper" && ! -L "$helper" ]]; then
     return 0
   fi
-  if [[ -x "$helper" ]] && output="$(sudo -n "$helper" apply "$SHA")"; then
-    printf '%s\n' "$output"
-    case "$output" in
-      'Native development deployment: applied (verified).'|'Native development deployment: unchanged (inputs-unchanged-no-repair-attempted).')
-        observe_incident native-deploy healthy "Native reconciliation verified for $SHA. This does not attest live application health." ;;
-      *) observe_incident native-deploy unknown "Native update deferred; no recovery claimed." ;;
-    esac
-    return 0
+  if [[ -x "$helper" ]]; then
+    if output="$(sudo -n "$helper" apply "$SHA" 2>&1)"; then
+      printf '%s\n' "$output"
+      case "$output" in
+        'Native development deployment: applied (verified).'|'Native development deployment: unchanged (inputs-unchanged-no-repair-attempted).')
+          observe_incident native-deploy healthy "Native reconciliation verified for $SHA. This does not attest live application health." ;;
+        *) observe_incident native-deploy unknown "Native update deferred; no recovery claimed." ;;
+      esac
+      return 0
+    else
+      rc=$?
+      printf '%s\n' "$output"
+      # Compatibility with the already-installed worker: only its exact
+      # one-line lock contention error and exit 1 are a normal deferral.
+      # Do not suppress sudo, trust, transaction or other failures.
+      if [[ "$rc" -eq 1 && "$output" == 'Native development deployment: another-native-deployment-is-running' ]]; then
+        observe_incident native-deploy unknown "Native update deferred: deployment lock busy; no recovery claimed."
+        return 0
+      fi
+    fi
   fi
   echo "ERROR: platform $SHA is healthy; native development update requires attention"
   observe_incident native-deploy failed \
