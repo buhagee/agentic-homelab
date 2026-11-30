@@ -137,7 +137,7 @@ async def codex_skills(binary, project, env, fixtures):
     print('Codex strict config/MCP and default global/project skill discovery: PASS')
 
 
-def openchamber_backend(node, package, binary, project, env):
+def openchamber_backend(node, package, binary, project, env, *, pins=None, previous_session=None):
     # The released CLI rejects port 0. A private ephemeral fixture uses a high port;
     # collision is a startup failure, never a request to adopt an existing server.
     port = 49152 + secrets.randbelow(16384)
@@ -245,7 +245,7 @@ def openchamber_backend(node, package, binary, project, env):
                             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         assert request(authenticated, '/auth/session', {'password': password})[0] == 200
         assert request(authenticated, '/auth/session')[0] == 200
-        pins = json.loads((ASSETS / 'release.json').read_text())
+        pins = pins if pins is not None else json.loads((ASSETS / 'release.json').read_text())
         probe_arguments = dict(port=port, expected_openchamber=pins['openchamber']['version'],
                                expected_opencode=pins['opencode']['version'], expected_binary=str(binary),
                                ui_password=password, backend_password=environment['OPENCODE_PASSWORD'],
@@ -259,11 +259,21 @@ def openchamber_backend(node, package, binary, project, env):
         backend_port = health['openCodePort']
         assert fixture_listener(backend_port, 'opencode')
         auth = 'Basic ' + base64.b64encode(('opencode:' + environment['OPENCODE_PASSWORD']).encode()).decode()
+        if previous_session is not None:
+            listing = urllib.request.Request(
+                f'http://127.0.0.1:{backend_port}/api/session?limit=100',
+                headers={'Authorization': auth})
+            with unauth.open(listing, timeout=3) as response:
+                page = json.load(response)
+            assert any(item.get('id') == previous_session for item in page['data']), (
+                'The candidate could not read the conversation created before the upgrade.')
+            print('Previous runtime saved conversation is readable after transition: PASS')
         create = urllib.request.Request(f'http://127.0.0.1:{backend_port}/api/session',
             data=json.dumps({'title': 'Disposable deployment probe'}).encode(),
             headers={'Content-Type': 'application/json', 'Authorization': auth})
         with unauth.open(create, timeout=3) as response:
-            assert response.status == 200 and isinstance(json.load(response)['data']['id'], str)
+            created = json.load(response)['data']['id']
+            assert response.status == 200 and isinstance(created, str) and created
         result = deployment_probe.probe(**probe_arguments)
         assert result == {'state': 'idle', 'reason': 'idle'}, result
         print('Pinned authenticated native deployment health, empty-state and saved-session idle probes: PASS')
@@ -282,14 +292,34 @@ def openchamber_backend(node, package, binary, project, env):
     # accept exit 0 too if a future release reports a normal exit on shutdown.
     assert process.returncode in (0, 143), f'Unexpected OpenChamber shutdown exit: {process.returncode}'
     print(f'OpenChamber foreground shutdown on SIGTERM (exit {process.returncode}): PASS')
+    return created
+
+
+def install_pair(account, node, assets, pins):
+    # Use the real current installer to select the baseline and then candidate
+    # in the SAME disposable home. No existing user runtime is touched.
+    original = install_runtime.ASSETS
+    try:
+        install_runtime.ASSETS = assets
+        record = dict(node=str(node), opencode_version=pins['opencode']['version'],
+                      openchamber_version=pins['openchamber']['version'])
+        install_runtime.install(account, record, apply=True)
+    finally:
+        install_runtime.ASSETS = original
+    selected = json.loads((account.home / '.local/share/qacey-dev/runtime/installation.json').read_text())
+    return Path(selected['opencode']), Path(selected['openchamber'])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--opencode', type=Path); parser.add_argument('--openchamber', type=Path)
     parser.add_argument('--codex', type=Path); parser.add_argument('--node', type=Path, default=Path(shutil.which('node') or '/usr/bin/node'))
+    parser.add_argument('--previous-assets', type=Path,
+                        help='Reviewed PR base runtime assets for same-home transition fixture')
     args = parser.parse_args()
     provided = (args.opencode, args.openchamber, args.codex)
+    if args.previous_assets is not None and any(provided):
+        parser.error('--previous-assets uses verified downloads, not supplied binaries.')
     if any(provided) and not all(provided): parser.error('Supply all three runtime paths or none (download and verify).')
     if os.geteuid() == 0: raise PermissionError('Run disposable native acceptance as a nonroot user.')
     release = json.loads((ASSETS / 'release.json').read_text())
@@ -303,12 +333,16 @@ def main():
                    TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary), LANG='C.UTF-8', TERM='dumb',
                    OPENCODE_DISABLE_MODELS_FETCH='1', OPENCODE_DISABLE_AUTOUPDATE='1',
                    QACEY_TEST_STDIO='dummy', QACEY_TEST_BEARER='dummy', QACEY_TEST_HEADER='dummy')
+        previous_session = None
+        project, fixtures = fixture(home, env)
         if not all(provided):
             account = SimpleNamespace(home=home, bin_dir=bin_dir, environment=lambda: dict(env))
-            record = dict(node=str(args.node), opencode_version=release['opencode']['version'], openchamber_version=release['openchamber']['version'])
-            install_runtime.install(account, record, apply=True)
-            selected = json.loads((home / '.local/share/qacey-dev/runtime/installation.json').read_text())
-            args.opencode, args.openchamber = Path(selected['opencode']), Path(selected['openchamber'])
+            if args.previous_assets is not None:
+                previous_pins = json.loads((args.previous_assets / 'release.json').read_text())
+                old_opencode, old_openchamber = install_pair(account, args.node, args.previous_assets, previous_pins)
+                previous_session = openchamber_backend(
+                    args.node, old_openchamber, old_opencode, project, env, pins=previous_pins)
+            args.opencode, args.openchamber = install_pair(account, args.node, ASSETS, release)
             installer = home / 'codex-install.sh'
             install_runtime.download(codex_release['url'], installer, codex_release['sha256'])
             install_env = dict(env, CODEX_NON_INTERACTIVE='1', CODEX_INSTALL_DIR=str(bin_dir))
@@ -322,7 +356,6 @@ def main():
         command([args.opencode, '--help'], env, home)
         command([args.node, args.openchamber / 'build/bin/cli.js', 'serve', '--help'], env, home)
         command([args.node, ROOT / 'scripts/testing/dev-pty-smoke.cjs', args.openchamber, home], env, home)
-        project, fixtures = fixture(home, env)
         data = json.loads(command([args.codex, 'mcp', 'list', '--json'], env, project))
         assert {item['name'] for item in data} == {'fixture_local', 'fixture_remote'}
         assert all(item['enabled'] is False for item in data)
@@ -331,7 +364,21 @@ def main():
         assert 'fixture_local' in config and 'fixture_remote' in config
         opencode_skills(args.opencode, project, env, fixtures)
         asyncio.run(codex_skills(args.codex, project, env, fixtures))
-        openchamber_backend(args.node, args.openchamber, args.opencode, project, env)
+        pair = (release['openchamber']['version'], release['opencode']['version'])
+        approved = pair in deployment_probe.ACTIVITY_VERSIONS
+        # Exercise a proposed pair in this isolated nonroot fixture only. This
+        # cannot change the installed/root probe or admit it for deployment.
+        if not approved and previous_session is not None:
+            deployment_probe.ACTIVITY_VERSIONS.add(pair)
+        try:
+            openchamber_backend(args.node, args.openchamber, args.opencode, project, env,
+                                pins=release, previous_session=previous_session)
+        finally:
+            if not approved:
+                deployment_probe.ACTIVITY_VERSIONS.discard(pair)
+        if not approved:
+            raise RuntimeError('Candidate transition passed, but native compatibility approval is required '
+                               'in a separately reviewed human-authored change to ACTIVITY_VERSIONS.')
         print('Pinned native versions/help and native PTY spawn/input/resize/exit: PASS')
 
 

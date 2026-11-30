@@ -159,6 +159,21 @@ class RenovatePolicyTests(unittest.TestCase):
         self.assertEqual(major_rule["matchUpdateTypes"], ["major"])
         self.assertFalse(major_rule["automerge"])
 
+    def test_both_native_managers_prepare_only_reviewable_data(self):
+        managers = {m.get("depNameTemplate"): m for m in self.config["customManagers"]}
+        self.assertEqual(managers["anomalyco/opencode"]["datasourceTemplate"], "github-releases")
+        for name in ("@openchamber/web", "anomalyco/opencode"):
+            task = next(r["postUpgradeTasks"] for r in self.config["packageRules"]
+                        if name in r.get("matchPackageNames", []) and "postUpgradeTasks" in r)
+            self.assertIn("infrastructure/dev-agent/release.json", task["fileFilters"])
+            self.assertNotIn("infrastructure/dev-agent/**", task["fileFilters"])
+            self.assertNotIn("infrastructure/dev-agent/deployment_probe.py", task["fileFilters"])
+        workflow = (REPO_ROOT / ".github/workflows/renovate.yml").read_text()
+        self.assertIn("(?:--opencode )?", workflow)
+        ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("--previous-assets", ci)
+        self.assertIn("github.event.pull_request.base.sha", ci)
+
     def test_all_minor_updates_have_two_day_minimum_release_age(self):
         minor_rules = [
             rule
