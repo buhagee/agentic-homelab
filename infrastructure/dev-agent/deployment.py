@@ -609,12 +609,35 @@ def main(argv=None):
     commands.add_parser('status', allow_abbrev=False)
     commands.add_parser('pause', allow_abbrev=False)
     commands.add_parser('resume', allow_abbrev=False)
+    watchdog = commands.add_parser('watchdog', allow_abbrev=False)
+    watchdog.add_argument('operation', choices=('install', 'arm', 'disarm', 'status', 'check'))
+    commands.add_parser('proxy-admission', allow_abbrev=False)
+    commands.add_parser('proxy-stopped', allow_abbrev=False)
     args = parser.parse_args(argv)
     if os.geteuid() != ROOT_UID:
         raise Blocked('root-required')
     policy = load_policy()
     if policy is None:
         print('Native development deployment: not-enrolled (no changes).')
+        return 0
+    if args.action in ('watchdog', 'proxy-admission', 'proxy-stopped'):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        sys.modules['deployment'] = sys.modules[__name__]
+        from deployment_host import Host, Watchdog
+        controller = Watchdog(policy, Host(policy))
+        # Socket hooks cannot acquire the deployment lock: the updater and
+        # watchdog may synchronously stop/start the socket while holding it.
+        if args.action == 'proxy-stopped':
+            controller.record_socket_stop()
+            return 0
+        if args.action == 'proxy-admission':
+            controller.admit_guarded_socket()
+            return 0
+        if args.operation == 'status':
+            print(json.dumps(controller.load(), sort_keys=True))
+            return 0
+        with deployment_lock():
+            controller.command(args.operation)
         return 0
     if args.action == 'status':
         state = load_state()

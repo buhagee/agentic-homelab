@@ -122,6 +122,9 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(bridge['Unit']['BindsTo'], app)
         self.assertIn(app, bridge['Unit']['After'].split())
         self.assertEqual(bridge['Socket']['RemoveOnStop'], 'true')
+        self.assertIn('proxy-admission', bridge['Socket']['ExecStartPre'])
+        self.assertEqual(bridge['Socket']['ExecStopPost'], '-/usr/local/sbin/qacey-dev-deploy proxy-stopped')
+        self.assertEqual(unit(app)['Unit']['ConditionPathExists'], '!/run/qacey-dev-proxy-restore.guard')
         # Operator recovery starts a late socket after a normally initialized service.
         self.assertEqual(bridge['Unit']['DefaultDependencies'], 'no')
         self.assertEqual(bridge['Unit']['Requires'], 'sysinit.target')
