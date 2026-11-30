@@ -70,6 +70,10 @@ class AutomergePolicyTests(unittest.TestCase):
             )
         )
 
+    def test_renovate_cannot_approve_its_own_runtime_probe(self):
+        self.assertIsNotNone(evaluate("qacey-renovate[bot]", ["native-runtime"],
+            ["infrastructure/dev-agent/release.json", "infrastructure/dev-agent/deployment_probe.py"]))
+
     def test_renovate_mixing_versions_and_native_runtime_fails(self):
         self.assertIsNotNone(
             evaluate(

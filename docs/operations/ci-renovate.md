@@ -53,8 +53,7 @@ required: with a single maintainer GitHub cannot require self-approval, so the
 gate is CI plus the no-direct-push rule.
 
 Renovate automerges patch and minor updates for both `stateless` and `stateful`
-services. Major updates remain manual. The `automerge-policy` job enforces that every Renovate PR only
-changes `versions.env`.
+services. Major updates remain manual. The `automerge-policy` job limits Renovate PRs to `versions.env` or the exact native runtime data-file allowlist.
 
 Stateful patch/minor updates still may include migrations. The checks prove the
 image exists and Compose resolves; they do not prove the service upgrades
@@ -113,11 +112,27 @@ branch-protection bypass actor; it must still satisfy approvals and checks.
 
 The `opencode-smoke` required check validates native development packaging.
 Renovate tracks annotated values in `versions.env`, including the native
-gateway's Docker images, and tracks `@openchamber/web` in
-`infrastructure/dev-agent/release.json` via `scripts/maintenance/refresh-openchamber-release.py`
-(auto-merging patch and minor updates after a 2-day soak on minors, and holding major updates with the `major` label).
+gateway's Docker images, and tracks OpenChamber and OpenCode in
+`infrastructure/dev-agent/release.json`. The post-upgrade command refreshes
+the exact upstream archives' hashes and OpenChamber's lock data, never
+privileged Python or systemd units. Native patch/minor PRs are eligible for
+automerge **only for explicitly reviewed activity-compatible pairs**; minor
+updates soak two days, and major versions are manual.
+
+On each PR the required native smoke check installs the reviewed base pair,
+creates a disposable saved conversation, stops the previous runtime cleanly,
+selects the candidate in the same fixture home, and confirms the conversation
+remains readable, authenticated health, idle detection, native PTY and skills.
+Unknown candidates can exercise the transition with a test-only allowlist
+addition in the isolated process; the check then fails until a separate
+human-authored review approves the pair in `deployment_probe.py`. Do not allow
+Renovate to edit this probe or approve its own pair. The test is not a proof of
+all possible provider/session migrations; review upstream compatibility and
+activity semantics. Retain old approved pairs for hosts not yet upgraded.
+
 [Managed native deployments](development.md#managed-updates-through-qacey)
-apply those merged changes to enrolled hosts when idle.
+apply reviewed, merged changes to enrolled hosts when idle. After a native
+update confirm the watchdog's arming and fresh gateway baseline.
 
 ## Automerge path
 

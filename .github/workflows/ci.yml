@@ -139,11 +139,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Verify native packaging, shared skills, MCP schemas and PTY
-        run: python3 scripts/testing/check-dev-runtime.py
+      - name: Verify native packaging, shared skills, MCP schemas, PTY and saved-session transition
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$BASE_SHA" ]]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            baseline="$(mktemp -d "$RUNNER_TEMP/qacey-native-base.XXXXXXXX")"
+            git worktree add --detach "$baseline" "$BASE_SHA"
+            trap 'git worktree remove --force "$baseline"' EXIT
+            python3 scripts/testing/check-dev-runtime.py --previous-assets "$baseline/infrastructure/dev-agent"
+          else
+            python3 scripts/testing/check-dev-runtime.py
+          fi
       - name: Verify OpenChamber stop and bounded failure restarts in systemd
         if: runner.environment == 'github-hosted'
         shell: bash

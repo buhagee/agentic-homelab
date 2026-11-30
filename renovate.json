@@ -33,6 +33,20 @@
       ],
       "depNameTemplate": "@openchamber/web",
       "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the reviewed OpenCode release pin in release.json",
+      "managerFilePatterns": [
+        "/^infrastructure/dev-agent/release\\.json$/"
+      ],
+      "matchStrings": [
+        "\"opencode\": \\{\\s*\"version\": \"(?<currentValue>[^\"]+)\""
+      ],
+      "depNameTemplate": "anomalyco/opencode",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -161,7 +175,9 @@
           "python3 scripts/maintenance/refresh-openchamber-release.py {{{newVersion}}}"
         ],
         "fileFilters": [
-          "infrastructure/dev-agent/**"
+          "infrastructure/dev-agent/release.json",
+          "infrastructure/dev-agent/runtime/openchamber/package.json",
+          "infrastructure/dev-agent/runtime/openchamber/package-lock.json"
         ],
         "executionMode": "update"
       }
@@ -188,6 +204,58 @@
       ],
       "matchPackageNames": [
         "@openchamber/web"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "major"
+      ]
+    },
+    {
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchPackageNames": [
+        "anomalyco/opencode"
+      ],
+      "automerge": true,
+      "addLabels": [
+        "native-runtime"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "python3 scripts/maintenance/refresh-openchamber-release.py --opencode {{{newVersion}}}"
+        ],
+        "fileFilters": [
+          "infrastructure/dev-agent/release.json"
+        ],
+        "executionMode": "update"
+      }
+    },
+    {
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchPackageNames": [
+        "anomalyco/opencode"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "minimumReleaseAge": "2 days",
+      "automerge": true,
+      "addLabels": [
+        "native-runtime"
+      ]
+    },
+    {
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchPackageNames": [
+        "anomalyco/opencode"
       ],
       "matchUpdateTypes": [
         "major"
