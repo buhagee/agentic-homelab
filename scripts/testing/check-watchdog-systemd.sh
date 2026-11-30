@@ -101,15 +101,15 @@ inspect explicit-stop
 sudo -n systemctl stop "$app"
 # The stopped app must not be pulled in by the guarded socket start.
 sudo -n systemctl --job-mode=fail start "$socket" || true
-! systemctl is-active --quiet "$app"
-! systemctl is-active --quiet "$socket"
+if systemctl is-active --quiet "$app"; then echo "Unexpected active fixture app" >&2; exit 1; fi
+if systemctl is-active --quiet "$socket"; then echo "Unexpected active fixture socket" >&2; exit 1; fi
 test "$(systemctl show "$app" -p MainPID --value)" = 0
 test ! -S "$fixture/backend.sock"
 sudo -n systemctl stop "$socket"
 sudo -n systemctl reset-failed "$socket" "$app" 2>/dev/null || true
 sudo -n rm -f "$fixture/guard"
 sudo -n systemctl --job-mode=fail try-restart "$app"
-! systemctl is-active --quiet "$app"
+if systemctl is-active --quiet "$app"; then echo "Unexpected active fixture app" >&2; exit 1; fi
 
 # Observe a real automatic restart and the bound socket's stop-time evidence.
 sudo -n systemctl start "$app" "$socket"
@@ -122,7 +122,7 @@ for ((i=0;i<100;i++)); do
 done
 test -f "$fixture/receipt"
 systemctl is-active --quiet "$app"
-! systemctl is-active --quiet "$socket"
+if systemctl is-active --quiet "$socket"; then echo "Unexpected active fixture socket" >&2; exit 1; fi
 inspect crash
 inspect guard
 pid="$(systemctl show "$app" -p MainPID --value)"
@@ -130,7 +130,7 @@ sudo -n systemctl --job-mode=fail start "$socket"
 systemctl is-active --quiet "$socket"
 test "$pid" = "$(systemctl show "$app" -p MainPID --value)"
 sudo -n systemctl stop "$app"
-! systemctl is-active --quiet "$socket"
+if systemctl is-active --quiet "$socket"; then echo "Unexpected active fixture socket" >&2; exit 1; fi
 test ! -S "$fixture/backend.sock"
 sudo -n rm -f "$fixture/guard"
 echo "Guarded socket start, intentional stop, crash receipt and automatic restart: PASS"
