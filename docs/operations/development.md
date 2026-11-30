@@ -840,8 +840,8 @@ sudo systemctl disable --now qacey-dev-watchdog.timer
 ```
 
 Watchdog outcomes are in its private state and journal. Native deployment mail
-incidents are separate; watchdog-specific mail and relay healing are not yet
-wired into the notification system. Test the crash and guarded restore paths in
+incidents are separate. Relay healing is not wired into the recovery system.
+Test the crash and guarded restore paths in
 an isolated systemd fixture before production arming, and verify on the actual
 host version. Do not intentionally crash a production coding session.
 
@@ -864,3 +864,33 @@ does not change native deployment inputs and does not require a development
 service restart. If verification fails, leave recovery disarmed and the timer
 stopped; investigate locally. The drop-in is operator-managed, like the
 optional host temporary-storage policy; the native updater does not rewrite it.
+
+### Watchdog incident notifications
+
+The watchdog records a durable failure/recovery pair in the root-private
+`/var/lib/qacey-dev-deploy/watchdog-incidents.sqlite` database. A confirmed
+recovery attempt, observed systemd crash restart, exhausted application
+failure or blocked watchdog check opens an incident; three spaced suspect
+health observations also open one without authorising a restart. Repeated
+samples do not enqueue reminders. Two successful authenticated health
+observations at least 60 seconds apart close the incident. Maintenance,
+disarm, uncertain or revoked ingress do not claim recovery. The message
+distinguishes a verified automatic recovery from healthy observations
+without one. This checks local authenticated runtime and proxy readiness,
+not external HTTPS or Private Relay reachability.
+
+The existing root platform healthcheck delivers up to two queued messages
+per 15-minute run using its existing SMTP configuration. Delivery may be
+delayed until the next run. The queue survives a short outage that recovers
+between healthcheck runs, reboot, SMTP failure and a stopped mail process.
+SMTP is outside the watchdog and its deployment lock; the mail worker uses
+a separate private delivery lock. An uncertain SMTP acknowledgement may
+still replay a message. Never clear the incident database to silence mail.
+
+This helper-only change needs no runtime restart: the enrolled updater first
+refreshes its root-owned worker, then reconciles the unchanged native inputs.
+No timer reinstall is needed. The first successful watchdog sample creates
+the database. Verify the journal of the watchdog and platform healthcheck;
+do not induce a production outage to test email. A failed incident store
+is logged but cannot prevent a valid recovery attempt. SMTP delivery and
+external access still require live acceptance.
