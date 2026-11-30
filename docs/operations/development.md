@@ -792,6 +792,12 @@ or a transaction is open), then install and start monitoring:
 
 ```sh
 sudo qacey-dev-deploy watchdog install
+# From a reviewed checkout, install the narrow lock-file exception.
+sudo install -D -o root -g root -m 0644 \
+  infrastructure/dev-agent/qacey-dev-watchdog.service.d/90-gateway-lock.conf \
+  /etc/systemd/system/qacey-dev-watchdog.service.d/90-gateway-lock.conf
+sudo systemctl daemon-reload
+sudo systemctl start qacey-dev-watchdog.service
 sudo systemctl enable --now qacey-dev-watchdog.timer
 sudo qacey-dev-deploy watchdog status
 sudo journalctl -u qacey-dev-watchdog.service -n 30 --no-pager
@@ -838,3 +844,23 @@ incidents are separate; watchdog-specific mail and relay healing are not yet
 wired into the notification system. Test the crash and guarded restore paths in
 an isolated systemd fixture before production arming, and verify on the actual
 host version. Do not intentionally crash a production coding session.
+
+### Watchdog sandbox and the existing gateway lock
+
+The original watchdog unit uses `ProtectSystem=full`, which makes /etc read-only.
+The shared gateway lock is opened O_RDWR by the existing gateway code. The
+operator-installed drop-in above permits that single existing root-owned lock
+file, not the containing directory, to be opened for writing inside the service
+mount namespace. The lock's owner, mode, empty contents, inode and exclusive
+flock validation are unchanged. Do not remove or recreate the lock or disable
+ProtectSystem/ProtectHome to work around a sandbox failure.
+
+For an already-installed watchdog, stop its timer, let any active check finish,
+and explicitly disarm. Install the reviewed drop-in and reload systemd, then
+start the actual watchdog service in disarmed mode. Require a successful unit
+exit and `monitor-healthy` before enabling the timer or arming. A direct
+root-shell check alone does not exercise the service sandbox. This correction
+does not change native deployment inputs and does not require a development
+service restart. If verification fails, leave recovery disarmed and the timer
+stopped; investigate locally. The drop-in is operator-managed, like the
+optional host temporary-storage policy; the native updater does not rewrite it.

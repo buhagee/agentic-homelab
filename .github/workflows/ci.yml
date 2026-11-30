@@ -212,3 +212,6 @@ jobs:
       - name: Verify crash evidence and guarded proxy recovery in systemd
         if: runner.environment == 'github-hosted'
         run: bash scripts/testing/check-watchdog-systemd.sh --ci-fixture
+      - name: Verify watchdog service sandbox can acquire the existing gateway lock
+        if: runner.environment == 'github-hosted'
+        run: bash scripts/testing/check-watchdog-sandbox.sh --ci-fixture
