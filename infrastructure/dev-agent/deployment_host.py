@@ -755,9 +755,15 @@ class Watchdog:
             raise
 
     def sample(self, state, *, arm=False):
-        identity = active_identity(self.app())
+        app = self.app()
+        identity = active_identity(app)
+        if not identity and app['active'] in ('activating', 'deactivating') and not arm:
+            # Systemd already owns crash restart and stop jobs. Do not race
+            # them or discard the previous healthy invocation's evidence.
+            self.clear_failures(state)
+            self.persist(state, 'systemd-transition-no-recovery')
+            return
         gateway = self.gateway()
-        socket = self.host.unit(core.SOCKET)['active']
         if not identity or not gateway:
             if arm:
                 raise core.Blocked('watchdog-arm-requires-live-app-and-gateway')
@@ -766,6 +772,7 @@ class Watchdog:
             self.clear_failures(state)
             self.persist(state, 'stopped-or-revoked-no-recovery')
             return
+        socket = self.host.unit(core.SOCKET)['active']
         if socket:
             self.host.protected_socket()
         observation = self.healthy()
@@ -787,11 +794,13 @@ class Watchdog:
         if not socket:
             receipt = (core.json_load(self.receipt, private=True)
                        if core.trusted(self.receipt, optional=True, private=True) is not None else None)
-            if not (observation['state'] == 'healthy' and crash_receipt_matches(
-                    receipt, baseline, identity, self.boot(), now)):
+            if not crash_receipt_matches(receipt, baseline, identity, self.boot(), now):
                 # Missing evidence is not permission to reopen an intentionally
                 # closed bridge. An ambiguous closure always requires review.
                 raise core.Blocked('watchdog-proxy-stop-cause-unverified')
+            if observation['state'] != 'healthy':
+                self.persist(state, 'crash-restart-awaiting-authenticated-readiness')
+                return
             self.begin_recovery(state, now, 'recovering-crashed-proxy')
             self.guarded_restore(identity, gateway)
             self.complete_recovery(state, identity, gateway)

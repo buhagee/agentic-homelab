@@ -618,6 +618,8 @@ def main(argv=None):
         raise Blocked('root-required')
     policy = load_policy()
     if policy is None:
+        if args.action == 'proxy-admission':
+            raise Blocked('guarded-proxy-requires-enrollment')
         print('Native development deployment: not-enrolled (no changes).')
         return 0
     if args.action in ('watchdog', 'proxy-admission', 'proxy-stopped'):
@@ -636,8 +638,13 @@ def main(argv=None):
         if args.operation == 'status':
             print(json.dumps(controller.load(), sort_keys=True))
             return 0
-        with deployment_lock():
-            controller.command(args.operation)
+        try:
+            with deployment_lock():
+                controller.command(args.operation)
+        except Blocked as exc:
+            if args.operation != 'check' or str(exc) != 'another-native-deployment-is-running':
+                raise
+            print('Native watchdog: native-deployment-lock-busy-no-recovery.')
         return 0
     if args.action == 'status':
         state = load_state()
