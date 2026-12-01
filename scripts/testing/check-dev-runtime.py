@@ -310,19 +310,44 @@ def install_pair(account, node, assets, pins):
     return Path(selected['opencode']), Path(selected['openchamber'])
 
 
+def release_pair(release):
+    return (release['openchamber']['version'], release['opencode']['version'])
+
+
+def require_reviewed_pair(release):
+    pair = release_pair(release)
+    if pair not in deployment_probe.ACTIVITY_VERSIONS:
+        raise RuntimeError(
+            f'Native runtime pair {pair!r} requires compatibility approval '
+            'in a separately reviewed human-authored change to ACTIVITY_VERSIONS.')
+    print(f'Reviewed native activity pair {pair!r}: PASS')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--opencode', type=Path); parser.add_argument('--openchamber', type=Path)
     parser.add_argument('--codex', type=Path); parser.add_argument('--node', type=Path, default=Path(shutil.which('node') or '/usr/bin/node'))
     parser.add_argument('--previous-assets', type=Path,
                         help='Reviewed PR base runtime assets for same-home transition fixture')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--technical-only', action='store_true',
+                      help='Run disposable transition tests without admitting the candidate; requires --previous-assets and a separate approval check.')
+    mode.add_argument('--require-approval', action='store_true',
+                      help='Check exact runtime pair approval without installing or running binaries.')
     args = parser.parse_args()
+    release = json.loads((ASSETS / 'release.json').read_text())
     provided = (args.opencode, args.openchamber, args.codex)
+    if args.require_approval:
+        if args.previous_assets is not None or any(provided):
+            parser.error('--require-approval does not accept previous assets or runtime binaries.')
+        require_reviewed_pair(release)
+        return
+    if args.technical_only and args.previous_assets is None:
+        parser.error('--technical-only requires --previous-assets.')
     if args.previous_assets is not None and any(provided):
         parser.error('--previous-assets uses verified downloads, not supplied binaries.')
     if any(provided) and not all(provided): parser.error('Supply all three runtime paths or none (download and verify).')
     if os.geteuid() == 0: raise PermissionError('Run disposable native acceptance as a nonroot user.')
-    release = json.loads((ASSETS / 'release.json').read_text())
     codex_release = json.loads((ROOT / 'infrastructure/codex/release.json').read_text())
     with tempfile.TemporaryDirectory(prefix='qacey-runtime-') as raw:
         home = Path(raw); bin_dir = home / '.local/bin'; bin_dir.mkdir(parents=True)
@@ -339,6 +364,7 @@ def main():
             account = SimpleNamespace(home=home, bin_dir=bin_dir, environment=lambda: dict(env))
             if args.previous_assets is not None:
                 previous_pins = json.loads((args.previous_assets / 'release.json').read_text())
+                require_reviewed_pair(previous_pins)
                 old_opencode, old_openchamber = install_pair(account, args.node, args.previous_assets, previous_pins)
                 previous_session = openchamber_backend(
                     args.node, old_openchamber, old_opencode, project, env, pins=previous_pins)
@@ -364,7 +390,7 @@ def main():
         assert 'fixture_local' in config and 'fixture_remote' in config
         opencode_skills(args.opencode, project, env, fixtures)
         asyncio.run(codex_skills(args.codex, project, env, fixtures))
-        pair = (release['openchamber']['version'], release['opencode']['version'])
+        pair = release_pair(release)
         approved = pair in deployment_probe.ACTIVITY_VERSIONS
         # Exercise a proposed pair in this isolated nonroot fixture only. This
         # cannot change the installed/root probe or admit it for deployment.
@@ -376,10 +402,12 @@ def main():
         finally:
             if not approved:
                 deployment_probe.ACTIVITY_VERSIONS.discard(pair)
-        if not approved:
-            raise RuntimeError('Candidate transition passed, but native compatibility approval is required '
-                               'in a separately reviewed human-authored change to ACTIVITY_VERSIONS.')
         print('Pinned native versions/help and native PTY spawn/input/resize/exit: PASS')
+        if args.technical_only:
+            if not approved:
+                print('Candidate transition passed; separate reviewed compatibility approval is still required.')
+        else:
+            require_reviewed_pair(release)
 
 
 if __name__ == '__main__': main()
