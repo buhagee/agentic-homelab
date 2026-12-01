@@ -16,9 +16,11 @@ import urllib.parse
 
 
 ROOT = Path(__file__).resolve().parents[3]
-RELEASE = json.loads((ROOT / 'infrastructure/dev-agent/release.json').read_text())
-OPENCHAMBER_VERSION = RELEASE['openchamber']['version']
-OPENCODE_VERSION = RELEASE['opencode']['version']
+# Synthetic HTTP fixtures describe a reviewed activity schema, not the current
+# candidate release. A Renovate pin change must not turn all transport tests
+# into unsupported-version failures. Update these deliberately with the schema.
+OPENCHAMBER_VERSION = '2.8.1'
+OPENCODE_VERSION = '2.4.2'
 spec = importlib.util.spec_from_file_location('qacey_test_deployment_probe', ROOT / 'infrastructure/dev-agent/deployment_probe.py')
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
@@ -183,6 +185,15 @@ class DeploymentProbeTests(unittest.TestCase):
         mutations = [item for item in self.fixture.seen if item['method'] != 'GET']
         self.assertEqual([item['path'] for item in mutations], ['/auth/session'])
         self.assertEqual(set(json.loads(mutations[0]['body'])), {'password'})
+
+    def test_fixture_uses_a_reviewed_activity_pair(self):
+        self.assertIn((OPENCHAMBER_VERSION, OPENCODE_VERSION), probe.ACTIVITY_VERSIONS)
+
+    def test_unapproved_candidate_fails_closed_before_network_access(self):
+        with patch.object(probe, 'ACTIVITY_VERSIONS', set()):
+            self.assertEqual(self.check(), {'state': 'unknown', 'reason': 'unsupported_version'})
+        self.assertEqual(self.fixture.seen, [])
+        self.assertEqual(self.fixture.validations, [])
 
     def test_health_only_allows_busy_service_and_does_not_inspect_activity(self):
         self.fixture.ui_routes['/api/terminal/sessions'] = {'sessions': [{'status': 'running'}]}
