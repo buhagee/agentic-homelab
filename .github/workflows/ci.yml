@@ -154,7 +154,7 @@ jobs:
             baseline="$(mktemp -d "$RUNNER_TEMP/qacey-native-base.XXXXXXXX")"
             git worktree add --detach "$baseline" "$BASE_SHA"
             trap 'git worktree remove --force "$baseline"' EXIT
-            python3 scripts/testing/check-dev-runtime.py --previous-assets "$baseline/infrastructure/dev-agent"
+            python3 scripts/testing/check-dev-runtime.py --technical-only --previous-assets "$baseline/infrastructure/dev-agent"
           else
             python3 scripts/testing/check-dev-runtime.py
           fi
@@ -229,3 +229,7 @@ jobs:
       - name: Verify watchdog service sandbox can acquire the existing gateway lock
         if: runner.environment == 'github-hosted'
         run: bash scripts/testing/check-watchdog-sandbox.sh --ci-fixture
+      # Keep this gate in the existing required check; technical success alone
+      # does not admit an unreviewed candidate for production deployment.
+      - name: Require reviewed native activity compatibility
+        run: python3 scripts/testing/check-dev-runtime.py --require-approval
