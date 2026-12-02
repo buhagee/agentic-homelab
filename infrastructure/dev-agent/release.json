@@ -14,7 +14,7 @@
     }
   },
   "openchamber": {
-    "version": "2.8.1",
+    "version": "2.8.2",
     "url": "https://github.com/openchamber/openchamber/releases/download/v2.8.1/openchamber-web-2.8.1.tgz",
     "sha256": "07c248f9779dbf02cd91b9ed2728291a3885e02af7eacfa8303ed80c131398ae",
     "manifest_sha256": "29a63c7d2edad8bf323235cc5eefa60699243af1f7b07d8f0c6916cffed800be",
