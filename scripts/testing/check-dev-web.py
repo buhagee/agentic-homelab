@@ -60,11 +60,6 @@ def check_adapted_transport(adapted, port, backend):
     routes = server['routes']
     assert not any('host' in matcher for route in routes for matcher in route.get('match', [])), \
         'Fixture site must not add an implicit positive Host matcher.'
-    # The explicit route block keeps the denials ahead of both upstreams.
-    assert len(routes) == 1 and 'match' not in routes[0], 'Expected unconditional ordered route.'
-    wrapper, = routes[0]['handle']
-    assert wrapper['handler'] == 'subroute'
-    routes = wrapper['routes']
     # The production negative Host gate must remain reachable for the public Host.
     assert any(route.get('match') == [{'not': [{'host': ['dev.example.test']}]}]
                and any(handler.get('status_code') == 421 for handler in route.get('handle', []))
@@ -77,9 +72,7 @@ def check_adapted_transport(adapted, port, backend):
 def transport_config(caddy, directory, config, port, backend, environment):
     actual = directory / 'transport.Caddyfile'
     actual.write_text(config.replace(':8080 {', f':{port} {{\n  bind 127.0.0.1')
-                      .replace('unix//run/qacey-dev-proxy/backend.sock', 'unix/' + str(backend))
-                      .replace('/run/qacey-dev-proxy/watch/bridge.sock', str(directory / 'watch.sock'))
-                      .replace('/run/qacey-dev-proxy/novnc', str(directory / 'novnc')))
+                      .replace('unix//run/qacey-dev-proxy/backend.sock', 'unix/' + str(backend)))
     adapted = json.loads(run([str(caddy), 'adapt', '--config', str(actual), '--adapter', 'caddyfile'],
                              env=environment).stdout)
     check_adapted_transport(adapted, port, backend)

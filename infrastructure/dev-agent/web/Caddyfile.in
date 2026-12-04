@@ -8,54 +8,27 @@
 }
 :8080 {
   @wrongHost not host @HOSTNAME@
+  respond @wrongHost 421
   @wrongOrigin {
     header Origin *
     not header Origin https://@HOSTNAME@
   }
+  respond @wrongOrigin 403
   @noWsOrigin {
     header_regexp Upgrade (?i)websocket
     not header Origin *
   }
+  respond @noWsOrigin 403
   @noMutationOrigin {
     not method GET HEAD OPTIONS
     not header Origin *
   }
-  @watchEntry path /watch-browser /watch-browser/
-  @watchSocket {
-    path /watch-browser/websockify
-    method GET
-    header Upgrade websocket
-    header Origin https://@HOSTNAME@
-  }
-  route {
-    respond @wrongHost 421
-    respond @wrongOrigin 403
-    respond @noWsOrigin 403
-    respond @noMutationOrigin 403
-    redir @watchEntry "/watch-browser/vnc.html?autoconnect=true&resize=scale&path=/watch-browser/websockify" 302
-    reverse_proxy @watchSocket unix//run/qacey-dev-proxy/watch/bridge.sock {
-      header_up -Cookie
-      header_up -Authorization
-      header_up -X-Forwarded-User
-      header_up -X-Forwarded-Email
-      header_down -Set-Cookie
-      stream_timeout 30m
-    }
-    handle_path /watch-browser/* {
-      root * /run/qacey-dev-proxy/novnc
-      header Cache-Control no-store
-      header X-Frame-Options DENY
-      header Referrer-Policy no-referrer
-      header X-Content-Type-Options nosniff
-      header Content-Security-Policy "frame-ancestors 'none'; connect-src 'self' wss://@HOSTNAME@; form-action 'none'; base-uri 'self'"
-      file_server
-    }
-    reverse_proxy unix//run/qacey-dev-proxy/backend.sock {
-      flush_interval -1
-      header_up Host @HOSTNAME@
-      header_up X-Forwarded-Host @HOSTNAME@
-      header_up X-Forwarded-Proto https
-      header_up -Forwarded
-    }
+  respond @noMutationOrigin 403
+  reverse_proxy unix//run/qacey-dev-proxy/backend.sock {
+    flush_interval -1
+    header_up Host @HOSTNAME@
+    header_up X-Forwarded-Host @HOSTNAME@
+    header_up X-Forwarded-Proto https
+    header_up -Forwarded
   }
 }
