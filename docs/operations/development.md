@@ -932,3 +932,7 @@ the database. Verify the journal of the watchdog and platform healthcheck;
 do not induce a production outage to test email. A failed incident store
 is logged but cannot prevent a valid recovery attempt. SMTP delivery and
 external access still require live acceptance.
+
+## Live browser sessions
+
+Use the [live browser runbook](live-browser.md) to watch or take over a project-local Playwright browser through private SSH.
