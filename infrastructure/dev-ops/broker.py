@@ -1,7 +1,5 @@
 """Local, opt-in production diagnostics and bounded existing-container actions."""
-import ctypes
 import fcntl
-import hmac
 import json
 import os
 from pathlib import Path
@@ -19,7 +17,6 @@ import time
 
 POLICY = Path("/etc/qacey-dev-ops/policy.json")
 IDENTITY = Path("/etc/qacey-dev/installation.json")
-SHADOW = Path("/etc/shadow")
 STATE = Path("/var/lib/qacey-dev-ops")
 DEPLOY_LOCK = Path("/run/lock/qacey-deploy.lock")
 SOCKET = "/run/qacey-dev-ops.sock"
@@ -32,7 +29,6 @@ MUTATIONS = {"start", "stop", "restart"}
 READS = {"status", "logs"}
 SERVICE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\Z")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\.(?:service|socket)\Z")
-GATEWAY_SERVICES = {"adapter", "oauth"}
 CID = re.compile(r"[0-9a-f]{64}\Z")
 MAX_BYTES = 65536
 COOLDOWN = 60
@@ -68,14 +64,13 @@ def root_file(path):
 
 def validate_settings(value):
     required = {"operator", "containers", "units"}
-    optional = {"gateway", "prune", "sudo"}
+    optional = {"prune"}
     if not isinstance(value, dict) or not required <= value.keys() <= required | optional:
-        raise Denied("expected operator, containers and units, with optional gateway, prune and sudo")
+        raise Denied("expected operator, containers and units, with optional prune")
     if not isinstance(value["operator"], str) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", value["operator"]):
         raise Denied("invalid operator")
-    for flag in ("prune", "sudo"):
-        if flag in value and type(value[flag]) is not bool:
-            raise Denied("invalid boolean setting")
+    if "prune" in value and type(value["prune"]) is not bool:
+        raise Denied("invalid boolean setting")
     for category, pattern, allowed in (("containers", SERVICE, READS | MUTATIONS),
                                       ("units", UNIT, READS)):
         entries = value[category]
@@ -88,10 +83,6 @@ def validate_settings(value):
                 raise Denied("invalid target or action")
             if category == "containers" and name in {"opencode-docker-control", "traefik", "cloudflared"} and set(actions) & MUTATIONS:
                 raise Denied("control and ingress services are not mutable")
-    gateway = value.get("gateway", {})
-    if (not isinstance(gateway, dict) or not gateway.keys() <= GATEWAY_SERVICES
-            or any(actions != ["status"] for actions in gateway.values())):
-        raise Denied("gateway permits status only for adapter and oauth")
     return value
 
 def identity():
@@ -106,30 +97,16 @@ def identity():
 
 def policy():
     value = root_file(POLICY)
+    # Ignore retired grants only when loading an already-installed policy.
+    if isinstance(value, dict):
+        value.pop("gateway", None)
+        value.pop("sudo", None)
     validate_settings(value)
     account = identity()
     operator = pwd.getpwnam(value["operator"])
     if operator.pw_uid in (0, account.pw_uid):
         raise Denied("invalid deployment operator")
     return value, account, operator
-
-def verify_operator_password(operator_name, password):
-    if not isinstance(password, str) or not password or "\x00" in password:
-        raise Denied("invalid sudo password")
-    shadow_hash = None
-    for line in SHADOW.read_text(encoding="utf-8").splitlines():
-        fields = line.split(":")
-        if len(fields) >= 2 and fields[0] == operator_name:
-            shadow_hash = fields[1]
-            break
-    if not shadow_hash or shadow_hash[0] in ("!", "*"):
-        raise Denied("operator password authentication unavailable")
-    libcrypt = ctypes.CDLL("libcrypt.so.1")
-    libcrypt.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    libcrypt.crypt.restype = ctypes.c_char_p
-    computed = libcrypt.crypt(password.encode("utf-8"), shadow_hash.encode("utf-8"))
-    if not computed or not hmac.compare_digest(computed.decode("utf-8", errors="replace"), shadow_hash):
-        raise Denied("invalid sudo password")
 
 def capture(argv, *, logs=False, timeout=15):
     """Bound output and time, never execute a shell or return command diagnostics."""
@@ -180,20 +157,6 @@ def container_id(name, *, project="qacey-platform"):
     if len(ids) != 1 or not CID.fullmatch(ids[0]):
         raise Denied("expected exactly one existing approved container")
     return ids[0]
-
-def gateway_status(target):
-    identifier = container_id(target, project="qacey-dev-web")
-    output = capture([*DOCKER, "container", "inspect", "--format",
-                      "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}\n"
-                      "{{json .State.Error}}", identifier])
-    status, _, error_json = output.partition("\n")
-    error = json.loads(error_json)
-    if not error:
-        return status
-    if (target == "adapter" and "/run/qacey-dev-proxy" in error
-            and "no such file or directory" in error):
-        return status + " error=proxy-directory-missing"
-    return status + " error=container-start-failed"
 
 def mutation_lock(operator):
     fd = os.open(DEPLOY_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -269,11 +232,9 @@ def dispatch(request, settings, operator):
     if request == {"action": "storage"}:
         return storage_report()
     if request == {"action": "list"}:
-        result = {"containers": settings["containers"], "units": settings["units"],
-                  "gateway": settings.get("gateway", {})}
-        for flag in ("prune", "sudo"):
-            if flag in settings:
-                result[flag] = settings[flag]
+        result = {"containers": settings["containers"], "units": settings["units"]}
+        if "prune" in settings:
+            result["prune"] = settings["prune"]
         return result
     if request == {"action": "prune"}:
         if settings.get("prune") is not True:
@@ -290,25 +251,11 @@ def dispatch(request, settings, operator):
             return (builder.strip() + "\n" + images.strip()).strip()
         finally:
             os.close(fd)
-    if isinstance(request, dict) and request.get("action") == "sudo":
-        if set(request) != {"action", "argv", "password"} or settings.get("sudo") is not True:
-            raise Denied("operation not allowed")
-        argv = request["argv"]
-        if (not isinstance(argv, list) or not 1 <= len(argv) <= 64
-                or any(not isinstance(arg, str) or "\x00" in arg for arg in argv) or not argv[0]):
-            raise Denied("invalid sudo command")
-        verify_operator_password(settings["operator"], request["password"])
-        print("qacey-dev-ops: sudo " + argv[0], file=sys.stderr, flush=True)
-        return capture(argv, logs=True, timeout=300)
     if not isinstance(request, dict) or set(request) != {"action", "kind", "target"}:
         raise Denied("invalid request")
     action, kind, target = (request[k] for k in ("action", "kind", "target"))
     if not all(isinstance(value, str) for value in (action, kind, target)):
         raise Denied("invalid request")
-    if kind == "gateway":
-        if action != "status" or target not in settings.get("gateway", {}):
-            raise Denied("operation not allowed")
-        return gateway_status(target)
     if kind not in ("containers", "units") or action not in settings[kind].get(target, []):
         raise Denied("operation not allowed")
     if kind == "units":
