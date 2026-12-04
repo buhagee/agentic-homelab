@@ -1,0 +1,2 @@
+d /run/qacey-dev-proxy/watch 0700 @USER@ @USER@ -
+C /run/qacey-dev-proxy/novnc - - - - /usr/share/novnc

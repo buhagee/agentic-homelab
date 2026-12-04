@@ -2,6 +2,7 @@
 """Run a project-local Playwright browser on a private TigerVNC display."""
 import argparse
 import contextlib
+import fcntl
 import os
 from pathlib import Path
 import secrets
@@ -36,7 +37,21 @@ def write_authority(path):
         struct.pack(">H", len(field)) + field for field in fields))
 
 
-def start(project, directory, channel):
+def publish_viewer(stack, viewer):
+    directory = Path("/run/qacey-dev-proxy/watch")
+    lock = stack.enter_context((directory / "session.lock").open("a"))
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError("Another Watch browser session is active") from None
+    bridge = directory / "bridge.sock"
+    stack.callback(bridge.unlink, missing_ok=True)
+    return stack.enter_context(child([
+        "/usr/bin/websockify", "--unix-listen", str(bridge), "--unix-target", viewer,
+    ]))
+
+
+def start(project, directory, channel, watch):
     auth = directory / "Xauthority"
     write_authority(auth)
     viewer = str(directory / "viewer.sock")
@@ -60,11 +75,14 @@ def start(project, directory, channel):
             raise RuntimeError("TigerVNC failed to allocate a display")
         env = dict(os.environ, DISPLAY=":" + number.decode(), XAUTHORITY=str(auth),
                    TMPDIR=str(directory))
+        bridge = publish_viewer(stack, viewer) if watch else None
         browser = stack.enter_context(child(
             ["node", str(Path(__file__).resolve().with_name("live-browser.cjs")), channel],
             cwd=project, env=env))
         print(f"Session {directory}\nViewer socket {viewer}", flush=True)
         while browser.poll() is None:
+            if bridge and bridge.poll() is not None:
+                raise RuntimeError("Watch browser bridge exited")
             if server.poll() is not None:
                 raise RuntimeError("TigerVNC exited during the session")
             if select.select([control], [], [], 0.25)[0]:
@@ -88,6 +106,7 @@ def main():
     parser.add_argument("path", type=Path, help="project for start, printed session directory otherwise")
     parser.add_argument("--channel", choices=["chromium", "chrome"], default="chromium",
                         help="project Chromium or administrator-installed stable Chrome")
+    parser.add_argument("--watch", action="store_true", help="share this session through the Qacey login")
     args = parser.parse_args()
     if args.action != "start":
         with socket.socket(socket.AF_UNIX) as client:
@@ -104,7 +123,7 @@ def main():
     root = Path.home() / ".cache" / "qacey-browser"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="session-", dir=root) as name:
-        return start(args.path.resolve(strict=True), Path(name), args.channel)
+        return start(args.path.resolve(strict=True), Path(name), args.channel, args.watch)
 
 
 if __name__ == "__main__":
