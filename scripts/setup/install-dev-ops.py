@@ -42,6 +42,7 @@ def main():
          (json.dumps(settings, indent=2) + "\n").encode(), 0o600),
         (Path("/usr/local/lib/qacey-dev-ops/broker.py"), (ASSETS / "broker.py").read_bytes(), 0o644),
         (Path("/usr/local/bin/qacey-dev-ops"), (ASSETS / "client.py").read_bytes(), 0o755),
+        (Path("/etc/pam.d/qacey-dev-ops"), (ASSETS / "qacey-dev-ops.pam").read_bytes(), 0o644),
         (Path("/etc/systemd/system/qacey-dev-ops.socket"),
          (ASSETS / "qacey-dev-ops.socket.in").read_text().replace("@USER@", account.pw_name).encode(), 0o644),
         (Path("/etc/systemd/system/qacey-dev-ops@.service"),

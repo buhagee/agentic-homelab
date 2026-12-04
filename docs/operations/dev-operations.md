@@ -25,6 +25,16 @@ existing platform deployment lock, enforce a global one-minute cooldown, and
 record the operation in the journal. A timeout may leave an accepted Docker
 operation running: inspect its state before retrying.
 
+Arbitrary root commands remain disabled unless the root-owned policy explicitly
+sets `sudo` to `true`. When enabled, the broker authenticates the configured
+operator through the dedicated `qacey-dev-ops` PAM service, including both PAM
+authentication and account-management checks. Authentication failures share a
+root-owned persistent ledger across socket connections: retries receive a
+progressive cooldown and five failures within fifteen minutes lock authentication
+for fifteen minutes. Failures are recorded in the journal without the password
+or command arguments. Supply the password only through OpenChamber's private
+`openchamber_secret` card; never place it in chat, source, or shell history.
+
 The allowlist is a standing host authorization, not a user confirmation UI.
 A compromised agent can invoke allowed actions and interrupt those services.
 Require user approval in both harnesses' guidance; client-side approval alone
@@ -89,6 +99,7 @@ sudo systemctl stop qacey-dev-ops.socket
 sudo systemctl stop 'qacey-dev-ops@*.service'
 sudo install -o root -g root -m 0644 infrastructure/dev-ops/broker.py /usr/local/lib/qacey-dev-ops/broker.py
 sudo install -o root -g root -m 0755 infrastructure/dev-ops/client.py /usr/local/bin/qacey-dev-ops
+sudo install -o root -g root -m 0644 infrastructure/dev-ops/qacey-dev-ops.pam /etc/pam.d/qacey-dev-ops
 sudoedit /etc/qacey-dev-ops/policy.json
 sudo systemctl start qacey-dev-ops.socket
 sudo -iu dev-agent qacey-dev-ops list
@@ -160,6 +171,8 @@ the development UID. Disable lingering only if nothing else needs that manager.
 - Unauthorized container commands and arbitrary systemd mutations are rejected.
 - An authorized mutation affects only its selected container and respects the
   platform lock and cooldown. Test on an explicitly chosen disposable service.
+- Optional sudo rejects PAM-denied, locked, and expired operator accounts; five
+  failed authentications trigger the persistent cross-connection lockout.
 - Rootless Podman builds and runs as the dedicated user, production Docker is
   inaccessible, and the existing service protections remain intact.
 - Socket and Podman revocation work; backup and resource policies are reviewed.

@@ -5,7 +5,7 @@ import socket
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("dev_ops_test", ROOT / "infrastructure/dev-ops/broker.py")
@@ -158,6 +158,93 @@ class OperationsTests(unittest.TestCase):
             self.assertLessEqual(invocation.kwargs["timeout"], 280)
         lock.assert_called_once_with(self.operator)
         close.assert_called_once_with(9)
+
+    def test_pam_checks_password_and_account_policy(self):
+        def start(_service, _username, _conversation, handle):
+            ops.ctypes.cast(handle, ops.ctypes.POINTER(ops.ctypes.c_void_p))[0] = ops.ctypes.c_void_p(1)
+            return ops.PAM_SUCCESS
+
+        libpam = SimpleNamespace(pam_start=Mock(side_effect=start),
+                                 pam_authenticate=Mock(return_value=ops.PAM_SUCCESS),
+                                 pam_acct_mgmt=Mock(return_value=ops.PAM_SUCCESS),
+                                 pam_end=Mock(return_value=ops.PAM_SUCCESS))
+        libc = SimpleNamespace(calloc=Mock(), strdup=Mock(), free=Mock())
+        with patch.object(ops.ctypes, "CDLL", side_effect=[libpam, libc]):
+            self.assertTrue(ops.pam_operator_allowed("operator", "secret"))
+        self.assertEqual(libpam.pam_start.call_args.args[:2], (b"qacey-dev-ops", b"operator"))
+        self.assertEqual(libpam.pam_authenticate.call_args.args[0].value, 1)
+        self.assertEqual(libpam.pam_authenticate.call_args.args[1], ops.PAM_DISALLOW_NULL_AUTHTOK)
+        self.assertEqual(libpam.pam_acct_mgmt.call_args.args[0].value, 1)
+        self.assertEqual(libpam.pam_acct_mgmt.call_args.args[1], 0)
+        self.assertEqual(libpam.pam_end.call_args.args[0].value, 1)
+        self.assertEqual(libpam.pam_end.call_args.args[1], ops.PAM_SUCCESS)
+
+        libpam.pam_acct_mgmt.return_value = 6
+        for call in (libpam.pam_start, libpam.pam_authenticate, libpam.pam_acct_mgmt, libpam.pam_end):
+            call.reset_mock()
+        with patch.object(ops.ctypes, "CDLL", side_effect=[libpam, libc]):
+            self.assertFalse(ops.pam_operator_allowed("operator", "secret"))
+        libpam.pam_authenticate.assert_called_once()
+        libpam.pam_acct_mgmt.assert_called_once()
+
+    def test_sudo_authentication_failures_use_progressive_persistent_lockout(self):
+        order = []
+        with patch.object(ops, "authentication_lock", return_value=9), \
+             patch.object(ops, "read_auth_state", return_value=ops.empty_auth_state()), \
+             patch.object(ops, "pam_operator_allowed",
+                          side_effect=lambda *_: order.append("pam") or False), \
+             patch.object(ops, "save_auth_state",
+                          side_effect=lambda *_: order.append("state")) as save, \
+             patch.object(ops.time, "time", return_value=100), patch.object(ops.os, "close") as close:
+            with self.assertRaisesRegex(ops.Denied, "invalid sudo password"):
+                ops.verify_operator_password("operator", "wrong")
+        self.assertEqual(order, ["state", "pam"])
+        self.assertEqual(save.call_args.args[0],
+                         {"schema": 1, "failures": 1, "first_failure": 100,
+                          "retry_after": 102, "locked_until": 0})
+        close.assert_called_once_with(9)
+
+        prior = {"schema": 1, "failures": 4, "first_failure": 100,
+                 "retry_after": 199, "locked_until": 0}
+        with patch.object(ops, "authentication_lock", return_value=9), \
+             patch.object(ops, "read_auth_state", return_value=prior), \
+             patch.object(ops, "pam_operator_allowed", return_value=False), \
+             patch.object(ops, "save_auth_state") as save, \
+             patch.object(ops.time, "time", return_value=200), patch.object(ops.os, "close"):
+            with self.assertRaises(ops.Denied):
+                ops.verify_operator_password("operator", "wrong")
+        self.assertEqual(save.call_args.args[0]["failures"], ops.AUTH_FAILURE_LIMIT)
+        self.assertEqual(save.call_args.args[0]["locked_until"], 200 + ops.AUTH_LOCKOUT)
+        self.assertEqual(save.call_args.args[0]["retry_after"], 200 + ops.AUTH_LOCKOUT)
+
+    def test_sudo_authentication_cooldown_blocks_checks_and_success_clears_failures(self):
+        blocked = {"schema": 1, "failures": 1, "first_failure": 100,
+                   "retry_after": 102, "locked_until": 0}
+        with patch.object(ops, "authentication_lock", return_value=9), \
+             patch.object(ops, "read_auth_state", return_value=blocked), \
+             patch.object(ops, "pam_operator_allowed") as authenticate, \
+             patch.object(ops, "save_auth_state") as save, \
+             patch.object(ops.time, "time", return_value=101), patch.object(ops.os, "close"):
+            with self.assertRaisesRegex(ops.Denied, "cooldown"):
+                ops.verify_operator_password("operator", "secret")
+        authenticate.assert_not_called()
+        save.assert_not_called()
+
+        with patch.object(ops, "authentication_lock", return_value=9), \
+             patch.object(ops, "read_auth_state", return_value=blocked), \
+             patch.object(ops, "pam_operator_allowed", return_value=True), \
+             patch.object(ops, "save_auth_state") as save, \
+             patch.object(ops.time, "time", return_value=102), patch.object(ops.os, "close"):
+            ops.verify_operator_password("operator", "secret")
+        self.assertEqual(save.call_count, 2)
+        self.assertEqual(save.call_args_list[-1].args[0], ops.empty_auth_state())
+
+    def test_installer_provisions_dedicated_pam_policy(self):
+        pam_policy = (ROOT / "infrastructure/dev-ops/qacey-dev-ops.pam").read_text().splitlines()
+        self.assertIn("@include common-auth", pam_policy)
+        self.assertIn("@include common-account", pam_policy)
+        installer = (ROOT / "scripts/setup/install-dev-ops.py").read_text()
+        self.assertIn('Path("/etc/pam.d/qacey-dev-ops")', installer)
 
     def test_sudo_verifies_operator_password_and_requires_policy(self):
         with self.assertRaises(ops.Denied):

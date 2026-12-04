@@ -1,7 +1,6 @@
 """Local, opt-in production diagnostics and bounded existing-container actions."""
 import ctypes
 import fcntl
-import hmac
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,6 @@ import time
 
 POLICY = Path("/etc/qacey-dev-ops/policy.json")
 IDENTITY = Path("/etc/qacey-dev/installation.json")
-SHADOW = Path("/etc/shadow")
 STATE = Path("/var/lib/qacey-dev-ops")
 DEPLOY_LOCK = Path("/run/lock/qacey-deploy.lock")
 SOCKET = "/run/qacey-dev-ops.sock"
@@ -36,6 +34,30 @@ GATEWAY_SERVICES = {"adapter", "oauth"}
 CID = re.compile(r"[0-9a-f]{64}\Z")
 MAX_BYTES = 65536
 COOLDOWN = 60
+AUTH_FAILURE_LIMIT = 5
+AUTH_WINDOW = 15 * 60
+AUTH_LOCKOUT = 15 * 60
+AUTH_MAX_COOLDOWN = 60
+PAM_SUCCESS = 0
+PAM_DISALLOW_NULL_AUTHTOK = 0x0001
+PAM_PROMPT_ECHO_OFF = 1
+PAM_PROMPT_ECHO_ON = 2
+PAM_ERROR_MSG = 3
+PAM_TEXT_INFO = 4
+PAM_CONV_ERR = 19
+
+class PamMessage(ctypes.Structure):
+    _fields_ = (("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p))
+
+class PamResponse(ctypes.Structure):
+    _fields_ = (("resp", ctypes.c_char_p), ("resp_retcode", ctypes.c_int))
+
+PamConversationFunction = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(PamMessage)),
+    ctypes.POINTER(ctypes.POINTER(PamResponse)), ctypes.c_void_p)
+
+class PamConversation(ctypes.Structure):
+    _fields_ = (("conv", PamConversationFunction), ("appdata_ptr", ctypes.c_void_p))
 
 class Denied(ValueError):
     pass
@@ -113,23 +135,177 @@ def policy():
         raise Denied("invalid deployment operator")
     return value, account, operator
 
+def trusted_state():
+    info = STATE.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Denied("untrusted operations state")
+
+def authentication_lock():
+    trusted_state()
+    path = STATE / "sudo-auth.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise Denied("untrusted authentication lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not os.path.samestat(info, path.lstat()):
+            raise Denied("authentication lock changed")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+def empty_auth_state():
+    return {"schema": 1, "failures": 0, "first_failure": 0,
+            "retry_after": 0, "locked_until": 0}
+
+def read_auth_state(now):
+    path = STATE / "sudo-auth.json"
+    try:
+        value = root_file(path)
+    except FileNotFoundError:
+        return empty_auth_state()
+    if (not isinstance(value, dict) or set(value) != set(empty_auth_state())
+            or value.get("schema") != 1
+            or any(type(value[key]) is not int or value[key] < 0
+                   for key in ("failures", "first_failure", "retry_after", "locked_until"))
+            or value["failures"] > AUTH_FAILURE_LIMIT
+            or (value["failures"] == 0
+                and any(value[key] for key in ("first_failure", "retry_after", "locked_until")))
+            or (0 < value["failures"] < AUTH_FAILURE_LIMIT
+                and (not value["first_failure"] or not value["retry_after"] or value["locked_until"]))
+            or (value["failures"] == AUTH_FAILURE_LIMIT
+                and (not value["first_failure"] or not value["locked_until"]
+                     or value["retry_after"] != value["locked_until"]))):
+        raise Denied("invalid authentication state")
+    if value["locked_until"]:
+        return value if value["locked_until"] > now else empty_auth_state()
+    if value["first_failure"] and now - value["first_failure"] >= AUTH_WINDOW:
+        return empty_auth_state()
+    return value
+
+def save_auth_state(value):
+    path = STATE / "sudo-auth.json"
+    with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            stream.write((json.dumps(value, separators=(",", ":")) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(pending, path)
+            directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            pending.unlink(missing_ok=True)
+
+def pam_operator_allowed(operator_name, password):
+    libpam = ctypes.CDLL("libpam.so.0")
+    libc = ctypes.CDLL(None)
+    libc.calloc.argtypes = (ctypes.c_size_t, ctypes.c_size_t)
+    libc.calloc.restype = ctypes.c_void_p
+    libc.strdup.argtypes = (ctypes.c_char_p,)
+    libc.strdup.restype = ctypes.c_void_p
+    libc.free.argtypes = (ctypes.c_void_p,)
+    libc.free.restype = None
+    username = operator_name.encode("utf-8")
+    secret = password.encode("utf-8")
+
+    @PamConversationFunction
+    def converse(message_count, messages, response, _appdata):
+        raw_responses = None
+        allocated = []
+        try:
+            if message_count <= 0 or message_count > 16 or not messages or not response:
+                return PAM_CONV_ERR
+            raw_responses = libc.calloc(message_count, ctypes.sizeof(PamResponse))
+            if not raw_responses:
+                return PAM_CONV_ERR
+            responses = ctypes.cast(raw_responses, ctypes.POINTER(PamResponse))
+            for index in range(message_count):
+                style = messages[index].contents.msg_style
+                if style == PAM_PROMPT_ECHO_OFF:
+                    answer = secret
+                elif style == PAM_PROMPT_ECHO_ON:
+                    answer = username
+                elif style in (PAM_ERROR_MSG, PAM_TEXT_INFO):
+                    continue
+                else:
+                    return PAM_CONV_ERR
+                reply = libc.strdup(answer)
+                if not reply:
+                    return PAM_CONV_ERR
+                allocated.append(reply)
+                responses[index].resp = ctypes.cast(reply, ctypes.c_char_p)
+            response[0] = responses
+            raw_responses = None
+            allocated.clear()
+            return PAM_SUCCESS
+        except BaseException:
+            return PAM_CONV_ERR
+        finally:
+            for reply in allocated:
+                libc.free(reply)
+            if raw_responses:
+                libc.free(raw_responses)
+
+    libpam.pam_start.argtypes = (ctypes.c_char_p, ctypes.c_char_p,
+                                 ctypes.POINTER(PamConversation), ctypes.POINTER(ctypes.c_void_p))
+    libpam.pam_start.restype = ctypes.c_int
+    libpam.pam_authenticate.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    libpam.pam_authenticate.restype = ctypes.c_int
+    libpam.pam_acct_mgmt.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    libpam.pam_acct_mgmt.restype = ctypes.c_int
+    libpam.pam_end.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    libpam.pam_end.restype = ctypes.c_int
+    conversation = PamConversation(converse, None)
+    handle = ctypes.c_void_p()
+    status = libpam.pam_start(b"qacey-dev-ops", username, ctypes.byref(conversation),
+                              ctypes.byref(handle))
+    try:
+        if status == PAM_SUCCESS:
+            status = libpam.pam_authenticate(handle, PAM_DISALLOW_NULL_AUTHTOK)
+        if status == PAM_SUCCESS:
+            status = libpam.pam_acct_mgmt(handle, 0)
+    finally:
+        if handle:
+            end_status = libpam.pam_end(handle, status)
+            if status == PAM_SUCCESS:
+                status = end_status
+    return status == PAM_SUCCESS
+
 def verify_operator_password(operator_name, password):
-    if not isinstance(password, str) or not password or "\x00" in password:
-        raise Denied("invalid sudo password")
-    shadow_hash = None
-    for line in SHADOW.read_text(encoding="utf-8").splitlines():
-        fields = line.split(":")
-        if len(fields) >= 2 and fields[0] == operator_name:
-            shadow_hash = fields[1]
-            break
-    if not shadow_hash or shadow_hash[0] in ("!", "*"):
-        raise Denied("operator password authentication unavailable")
-    libcrypt = ctypes.CDLL("libcrypt.so.1")
-    libcrypt.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    libcrypt.crypt.restype = ctypes.c_char_p
-    computed = libcrypt.crypt(password.encode("utf-8"), shadow_hash.encode("utf-8"))
-    if not computed or not hmac.compare_digest(computed.decode("utf-8", errors="replace"), shadow_hash):
-        raise Denied("invalid sudo password")
+    lock = authentication_lock()
+    try:
+        now = int(time.time())
+        state = read_auth_state(now)
+        if state["locked_until"] > now or state["retry_after"] > now:
+            raise Denied("sudo authentication cooldown; try later")
+        failures = state["failures"] + 1
+        first_failure = state["first_failure"] or now
+        delay = min(2 ** failures, AUTH_MAX_COOLDOWN)
+        locked_until = now + AUTH_LOCKOUT if failures >= AUTH_FAILURE_LIMIT else 0
+        save_auth_state({"schema": 1, "failures": failures, "first_failure": first_failure,
+                         "retry_after": locked_until or now + delay,
+                         "locked_until": locked_until})
+        allowed = False
+        if isinstance(password, str) and password and "\x00" not in password:
+            try:
+                allowed = pam_operator_allowed(operator_name, password)
+            except (OSError, ValueError):
+                print("qacey-dev-ops: sudo authentication unavailable", file=sys.stderr, flush=True)
+                raise Denied("operator authentication unavailable") from None
+        if not allowed:
+            print("qacey-dev-ops: sudo authentication failed operator=" + operator_name
+                  + " failures=" + str(failures), file=sys.stderr, flush=True)
+            raise Denied("invalid sudo password")
+        save_auth_state(empty_auth_state())
+    finally:
+        os.close(lock)
 
 def capture(argv, *, logs=False, timeout=15):
     """Bound output and time, never execute a shell or return command diagnostics."""
