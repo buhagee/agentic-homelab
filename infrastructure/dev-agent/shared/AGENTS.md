@@ -41,7 +41,9 @@ Edits, builds, tests and development networking within the authorised workspace
 are normal development work. Use allowlisted `qacey-dev-ops` operations for host
 administration. Native Codex can also use explicitly installed standing
 sudoers grants with `sudo -n -- <absolute-command> <arguments>` and its native
-user approval workflow outside the sandbox. Request approval for each sudo
+user approval workflow outside the sandbox. For Codex administrator commands,
+invoke `/usr/bin/sudo -n -- <command>` directly. The `qacey-dev-ops sudo` command
+uses the legacy OpenChamber password route. Request approval for each sudo
 command and do not save broad sudo allow rules. This host grant applies to all
 processes sharing the development account. Follow Qacey's
 `docs/operations/codex-admin.md`. If access is denied, prepare the exact command
