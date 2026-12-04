@@ -30,7 +30,7 @@ start time.
   the home server over WireGuard.
 - **Core:** Docker Compose profiles run media, documents, passwords, home
   automation, and search.
-- **Development:** Native Codex and OpenChamber use an independent development
+- **Development:** Native Codex uses an independent development
   account. Platform MCP servers provide search, academic, browser, and document tools.
 - **Operations:** systemd timers run backups, health checks, deploy
   reconciliation, and Renovate. Git is the source of truth.
@@ -59,16 +59,7 @@ from `secrets/.env` at start time; rendered files are gitignored.
 
 ## Optional shared native development
 
-[Codex and OpenChamber on the home server](docs/operations/development.md) adds
-OpenCode chat and a Codex terminal behind authenticated HTTPS, using one dedicated
-development account and independent clones. Portable skills, guidance and common
-MCP definitions are shared; each harness keeps its own login, plugins and history.
-The [Codex foundation](docs/operations/codex.md) supplies account/runtime onboarding.
-
-Initial setup, login and activation are opt-in. After enrolling the installed
-environment for managed updates, successful Qacey deployments reconcile native
-runtimes, shared configuration and the HTTPS gateway. Busy sessions defer the
-update to a later reconciliation pass. See [optional development operations](docs/operations/dev-operations.md) for restricted server diagnostics and rootless development containers.
+The [Codex foundation](docs/operations/codex.md) describes the dedicated development account. See [development operations](docs/operations/dev-operations.md) for the allowlisted host tools.
 
 ## Security posture
 

@@ -30,12 +30,6 @@ A compromised agent can invoke allowed actions and interrupt those services.
 Require user approval in both harnesses' guidance; client-side approval alone
 is not an enforceable host boundary. Keep mutation grants minimal, especially
 for databases, networking, authentication, backups and personal-data services.
-The example grants status for Traefik, the native development units, and the
-gateway's OAuth and adapter containers. The optional `gateway` policy section
-accepts only `adapter` and `oauth` with the `status` action. Gateway status
-includes a fixed error code for a missing socket directory or another startup
-failure. The broker keeps the raw container error private.
-
 From a reviewed checkout in the operator terminal:
 
     cp infrastructure/dev-ops/settings.example.json "$HOME/qacey-dev-ops.json"
@@ -63,8 +57,6 @@ From either harness, run the same unprivileged command:
     qacey-dev-ops status units qacey-db-backup.service
     qacey-dev-ops status units qacey-dev-proxy.socket
     qacey-dev-ops status containers traefik
-    qacey-dev-ops status gateway oauth
-    qacey-dev-ops status gateway adapter
 
 Only after explicit authorization, and only if listed:
 
@@ -92,7 +84,6 @@ sudo install -o root -g root -m 0755 infrastructure/dev-ops/client.py /usr/local
 sudoedit /etc/qacey-dev-ops/policy.json
 sudo systemctl start qacey-dev-ops.socket
 sudo -iu dev-agent qacey-dev-ops list
-sudo -iu dev-agent qacey-dev-ops status gateway adapter
 ```
 
 The installer is first-install-only and refuses existing destinations.

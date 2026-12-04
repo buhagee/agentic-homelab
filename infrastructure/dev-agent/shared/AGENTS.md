@@ -38,9 +38,7 @@ outside-review tools. Use project-local Playwright CLI/skills for headless brows
 work when required; this server has no graphical desktop.
 
 Edits, builds, tests and development networking within the authorised workspace
-are normal development work. For administrator operations, use `qacey-dev-ops`
-(including `qacey-dev-ops sudo -- <cmd>` authenticated via OpenChamber's private
-`openchamber_secret` card when enabled in `/etc/qacey-dev-ops/policy.json`) or
+are normal development work. For administrator operations, use allowlisted `qacey-dev-ops` commands or
 prepare the exact command and purpose for the operator's own sudo terminal. Do
 not request passwords in plain-text chat, run agents as root, grant Docker or
 privileged device groups, or copy the operator's personal credentials. Keep
