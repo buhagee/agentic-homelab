@@ -36,8 +36,6 @@ non-approved skills, including nested runtime copies.
 | TypeScript | typescript-magician | 1,975 (`mcollina/skills`) | Type-level TypeScript. |
 | Research papers | academic-papers MCP | 3,131 (`paper-search-mcp`) | arXiv, PubMed, bioRxiv, medRxiv, Google Scholar. |
 | Library docs | context7 MCP | 65,156 | Up-to-date library documentation. |
-| Web search | searxng MCP | 39,726 + 1,376 | Private metasearch. |
-| Web extraction | crawl4ai MCP | 87,583 | Crawl and extract pages. |
 | Server operations | qacey-docker-control | local | Approved Compose operations only. |
 
 The global `opencode.json` keeps the open-codebase-index plugin, the model pins,

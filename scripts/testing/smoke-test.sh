@@ -62,7 +62,7 @@ echo ""
 echo -e "${BLUE}── Phase 2: Services (U-02) ─────────────────────────────────────${NC}"
 
 # Container running checks
-for svc in immich-server immich-postgres immich-redis vaultwarden searxng mcp-searxng ollama; do
+for svc in immich-server immich-postgres immich-redis vaultwarden ollama; do
   STATE=$(docker inspect --format='{{.State.Status}}' "${svc}" 2>/dev/null || echo "missing")
   if [[ "${STATE}" == "running" ]]; then
     echo -e "  ${GREEN}✅${NC} U-02: ${svc} running"
