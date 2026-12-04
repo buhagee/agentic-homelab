@@ -281,7 +281,7 @@ build_images() {
 }
 
 deploy_stack() {
-  local service
+  local service health_script="${1:-scripts/maintenance/platform-healthcheck.sh}"
   local health_args=(--gate-only --deployment-snapshot)
   # shellcheck source=scripts/lib/platform-env.sh
   source scripts/lib/platform-env.sh
@@ -300,7 +300,7 @@ deploy_stack() {
   else
     echo "No running authorized services to restart; Compose activation skipped."
   fi
-  bash scripts/maintenance/platform-healthcheck.sh "${health_args[@]}" \
+  bash "$health_script" "${health_args[@]}" \
     && retire_containers
 }
 
@@ -365,13 +365,19 @@ alert "Qacey deploy failed; rolling back" \
 
 printf '%s\n' "$SHA" > "$FAILED_SHA_FILE"
 
+# Retain the scoped gate before restoring a revision predating snapshot support.
+rollback_gate_dir=$(mktemp -d)
+trap 'rm -rf -- "$rollback_gate_dir"' EXIT
+mkdir -p "$rollback_gate_dir/scripts/"{maintenance,lib}
+cp scripts/maintenance/platform-healthcheck.sh "$rollback_gate_dir/scripts/maintenance/"
+cp scripts/lib/{platform-env,alert,deploy-control}.sh "$rollback_gate_dir/scripts/lib/"
 git checkout --force -B main "$PREVIOUS"
 
 if ! build_images; then
   die "rollback image build failed; inspect $PLATFORM_DIR"
 fi
 
-if deploy_stack; then
+if deploy_stack "$rollback_gate_dir/scripts/maintenance/platform-healthcheck.sh"; then
   echo "=== Rolled back to $PREVIOUS ==="
   exit 1
 fi

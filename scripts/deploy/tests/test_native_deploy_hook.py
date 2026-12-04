@@ -210,6 +210,23 @@ exit "$NATIVE_RESULT"
         self.assertNotIn("docker:", self.events())
         self.assertNotIn("build\n", self.events())
 
+    def test_rollback_uses_snapshot_capable_gate_for_an_older_revision(self):
+        gate = self.repo / "scripts/maintenance/platform-healthcheck.sh"
+        self.write(gate, 'test "$*" = "--gate-only" || exit 2\n')
+        self.git("add", ".")
+        self.git("commit", "-m", "older health gate")
+        self.base = self.git("rev-parse", "HEAD")
+        (self.state / "last-good").write_text(self.base + "\n")
+        self.write(gate, 'test "$1" = "--gate-only" && test "$2" = "--deployment-snapshot" || exit 2\n'
+                         'test ! -f fail-target-health\n')
+        self.write(self.repo / "fail-target-health", "")
+        self.git("add", ".")
+        target = self.new_target()
+        result = self.run_deploy(target)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Rolled back to " + self.base, self.log.read_text())
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+
     def test_failed_platform_and_rollback_never_invoke_native_updater(self):
         target = self.new_target()
         self.env["HEALTH_RESULT"] = "1"
