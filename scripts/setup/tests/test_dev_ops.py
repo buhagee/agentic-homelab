@@ -53,36 +53,8 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(call.call_args_list[1].args[0][-1],cid)
         self.assertNotIn(".Config", call.call_args_list[1].args[0][-2])
 
-    def test_gateway_status_uses_exact_project_and_reports_only_safe_errors(self):
-        settings = ops.validate_settings(dict(self.settings, gateway={"adapter": ["status"]}))
-        cid = "a" * 64
-        cases = (("running no-healthcheck", "", "running no-healthcheck"),
-                 ("exited no-healthcheck", "open /run/qacey-dev-proxy: no such file or directory",
-                  "exited no-healthcheck error=proxy-directory-missing"),
-                 ("exited no-healthcheck", "private details", "exited no-healthcheck error=container-start-failed"))
-        for state, error, expected in cases:
-            with self.subTest(expected=expected), patch.object(
-                    ops, "capture", side_effect=[cid + "\n", state + "\n" + json.dumps(error)]) as call:
-                result = ops.dispatch({"action": "status", "kind": "gateway", "target": "adapter"},
-                                      settings, self.operator)
-                self.assertEqual(result, expected)
-                self.assertIn("label=com.docker.compose.project=qacey-dev-web", call.call_args_list[0].args[0])
-                self.assertIn("label=com.docker.compose.service=adapter", call.call_args_list[0].args[0])
-                self.assertEqual(call.call_args_list[1].args[0][-1], cid)
-
-    def test_gateway_rejects_unlisted_targets_and_any_non_status_action(self):
-        settings = ops.validate_settings(dict(self.settings, gateway={"adapter": ["status"]}))
-        for target, actions in (("traefik", ["status"]), ("adapter", ["status", "restart"]),
-                                ("oauth", ["logs"])):
-            with self.assertRaises(ops.Denied):
-                ops.validate_settings(dict(settings, gateway={target: actions}))
-        for action, target in (("status", "oauth"), ("restart", "adapter"), ("logs", "adapter")):
-            with patch.object(ops, "capture") as call, self.assertRaises(ops.Denied):
-                ops.dispatch({"action": action, "kind": "gateway", "target": target}, settings, self.operator)
-            call.assert_not_called()
-
     def test_socket_unit_can_be_inspected(self):
-        name = "qacey-dev-proxy.socket"
+        name = "qacey-dev-ops.socket"
         settings = ops.validate_settings(dict(self.settings, units={name: ["status"]}))
         with patch.object(ops, "capture", return_value="ActiveState=active") as call:
             ops.dispatch({"action": "status", "kind": "units", "target": name}, settings, self.operator)
@@ -159,17 +131,23 @@ class OperationsTests(unittest.TestCase):
         lock.assert_called_once_with(self.operator)
         close.assert_called_once_with(9)
 
-    def test_sudo_verifies_operator_password_and_requires_policy(self):
+    def test_installed_legacy_policy_keeps_only_supported_grants(self):
+        old = dict(self.settings, gateway={"adapter": ["status"]}, sudo=True)
+        with patch.object(ops, "root_file", return_value=old), patch.object(ops, "identity") as identity, patch.object(ops.pwd, "getpwnam", return_value=self.operator):
+            identity.return_value.pw_uid = 2001
+            settings, _, operator = ops.policy()
+        self.assertEqual(settings, self.settings)
+        self.assertEqual(ops.dispatch({"action": "list"}, settings, operator)["containers"], self.settings["containers"])
+        for request in ({"action": "status", "kind": "gateway", "target": "adapter"}, {"action": "sudo", "argv": ["id"]}):
+            with self.assertRaises(ops.Denied):
+                ops.dispatch(request, settings, operator)
+
+    def test_broker_rejects_legacy_sudo_requests_and_grants(self):
         with self.assertRaises(ops.Denied):
-            ops.dispatch({"action": "sudo", "argv": ["id"], "password": "secret"}, self.settings, self.operator)
-        settings = ops.validate_settings(dict(self.settings, sudo=True))
-        with patch.object(ops, "verify_operator_password") as verify, \
-             patch.object(ops, "capture", return_value="uid=0(root)\n") as call:
-            result = ops.dispatch({"action": "sudo", "argv": ["/usr/bin/id"], "password": "secret"},
-                                  settings, self.operator)
-        self.assertEqual(result, "uid=0(root)\n")
-        verify.assert_called_once_with("operator", "secret")
-        self.assertEqual(call.call_args.args[0], ["/usr/bin/id"])
+            ops.validate_settings(dict(self.settings, sudo=True))
+        with patch.object(ops, "capture") as run, self.assertRaises(ops.Denied):
+            ops.dispatch({"action": "sudo", "argv": ["id"], "password": ""}, self.settings, self.operator)
+        run.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

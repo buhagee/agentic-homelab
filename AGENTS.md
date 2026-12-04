@@ -14,8 +14,7 @@ isolated tests is not permission to deploy, restart services, or read credential
 
 ## Shared native development
 
-OpenChamber and OpenCode are the supported native runtimes. Codex is retired
-platform-wide. When migrating existing installations, preserve the development
+Native Codex supports home-server development and operations. OpenChamber is retired. When migrating existing installations, preserve the development
 identity, project clones, terminal work, and private user configuration.
 Use the dedicated account and independent development clones. The operator's existing
 `~/projects` may contain live deployment checkouts: do not grant recursive write
@@ -26,9 +25,7 @@ directly when an OpenCode-specific index or plugin is unavailable.
 
 Privileged native-host changes use the operator's administrative terminal, the
 explicitly enrolled `qacey-dev-deploy` path, or `qacey-dev-ops` when enabled in
-`/etc/qacey-dev-ops/policy.json` (including `qacey-dev-ops sudo -- <cmd>` gated
-by the operator's password through OpenChamber's private `openchamber_secret`
-card). Automatic deployment must use its verified root-owned source, preserve
+`/etc/qacey-dev-ops/policy.json`. Automatic deployment must use its verified root-owned source, preserve
 stopped services and active coding work, and keep native failures separate from
 platform rollback. The coding account has no Docker group membership. Never
 request a password in plain-text chat or copy the operator's credential store.

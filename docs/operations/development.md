@@ -1,5 +1,8 @@
 # Codex and OpenChamber on the home server
 
+**Home-server retirement.** OpenChamber, its web login, and the password-based broker sudo route were retired in December 2026. Native Codex runs independently. The provisioning and recovery procedures below document the former installation.
+
+
 Use the dedicated development account for both harnesses. OpenChamber provides
 OpenCode chat and a browser terminal; that terminal attaches to native Codex in
 an independently supervised tmux session. The server remains headless. The

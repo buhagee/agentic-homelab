@@ -134,33 +134,14 @@ class RenovatePolicyTests(unittest.TestCase):
         )
         self.assertIn('"context": "opencode-smoke"', ruleset)
 
-    def test_openchamber_release_is_tracked_and_automerges_patch_minor(self):
-        managers = [
-            m for m in self.config["customManagers"]
-            if m.get("depNameTemplate") == "@openchamber/web"
-        ]
-        self.assertEqual(len(managers), 1)
-        self.assertEqual(managers[0]["datasourceTemplate"], "npm")
-        rules = [
-            rule for rule in self.config["packageRules"]
-            if "@openchamber/web" in rule.get("matchPackageNames", [])
-        ]
-        self.assertEqual(len(rules), 3)
-        default_rule, minor_rule, major_rule = rules
-        self.assertTrue(default_rule["automerge"])
-        self.assertIn(
-            "python3 scripts/maintenance/refresh-openchamber-release.py {{{newVersion}}}",
-            default_rule["postUpgradeTasks"]["commands"],
-        )
-        self.assertEqual(minor_rule["matchUpdateTypes"], ["minor"])
-        self.assertEqual(minor_rule["minimumReleaseAge"], "2 days")
-        self.assertEqual(major_rule["matchUpdateTypes"], ["major"])
-        self.assertFalse(major_rule["automerge"])
+    def test_retired_openchamber_is_not_tracked(self):
+        self.assertFalse(any(m.get("depNameTemplate") == "@openchamber/web"
+                             for m in self.config["customManagers"]))
 
     def test_both_native_managers_prepare_only_reviewable_data(self):
         managers = {m.get("depNameTemplate"): m for m in self.config["customManagers"]}
         self.assertEqual(managers["anomalyco/opencode"]["datasourceTemplate"], "github-releases")
-        for name in ("@openchamber/web", "anomalyco/opencode"):
+        for name in ("anomalyco/opencode",):
             task = next(r["postUpgradeTasks"] for r in self.config["packageRules"]
                         if name in r.get("matchPackageNames", []) and "postUpgradeTasks" in r)
             self.assertIn("infrastructure/dev-agent/release.json", task["fileFilters"])
