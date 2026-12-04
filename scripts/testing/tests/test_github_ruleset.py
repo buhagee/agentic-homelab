@@ -4,6 +4,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RULESET = REPO_ROOT / "scripts" / "setup" / "github-main-ruleset.json"
+CODEOWNERS = REPO_ROOT / ".github" / "CODEOWNERS"
 REQUIRED_CHECKS = {
     "tests",
     "compose-config",
@@ -27,11 +28,25 @@ class GithubRulesetTests(unittest.TestCase):
     def test_nobody_bypasses_the_ruleset(self):
         self.assertEqual(self.data["bypass_actors"], [])
 
-    def test_pull_request_is_required_without_approvals(self):
+    def test_pull_request_requires_independent_owner_approval(self):
         rule = next(r for r in self.data["rules"] if r["type"] == "pull_request")
         params = rule["parameters"]
-        self.assertEqual(params["required_approving_review_count"], 0)
+        self.assertGreaterEqual(params["required_approving_review_count"], 1)
+        self.assertTrue(params["dismiss_stale_reviews_on_push"])
+        self.assertTrue(params["require_code_owner_review"])
+        self.assertTrue(params["require_last_push_approval"])
         self.assertTrue(params["required_review_thread_resolution"])
+
+    def test_code_owner_review_covers_every_repository_path(self):
+        rules = [
+            line.strip()
+            for line in CODEOWNERS.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(len(rules), 1)
+        pattern, *owners = rules[0].split()
+        self.assertEqual(pattern, "*")
+        self.assertIn("@buhagee", owners)
 
     def test_direct_pushes_and_deletion_are_blocked(self):
         types = {rule["type"] for rule in self.data["rules"]}

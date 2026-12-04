@@ -74,9 +74,10 @@ update to a later reconciliation pass. See [optional development operations](doc
 
 - No credentials in git. Secret values live in `secrets/.env` on the host.
 - CI runs gitleaks on every push and pull request.
-- `main` requires a pull request and a green CI run. Direct pushes are blocked.
+- `main` requires a pull request, independent CODEOWNER approval, and a green
+  CI run. Direct pushes and self-approval by the last pusher are blocked.
 - Renovate automerges eligible stateless and stateful patch and minor image updates, after every
-  required check passes.
+  required check passes and an independent reviewer approves the revision.
 - Containers drop capabilities, use read-only root filesystems where possible,
   and publish no host ports except the ones the edge needs.
 

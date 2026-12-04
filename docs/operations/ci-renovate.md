@@ -43,17 +43,25 @@ Required status checks:
 - `opencode-smoke`
 
 The ruleset also blocks direct pushes, force pushes, and branch deletion, and
-requires conversation resolution. It has no bypass actors, so admins are bound
-by it too.
+requires one approving review, CODEOWNER review, approval by someone other than
+the last pusher, stale-review dismissal, and conversation resolution. It has no
+bypass actors, so admins are bound by it too. `.github/CODEOWNERS` covers the
+whole production-infrastructure repository. Contributor and Renovate PRs remain
+mergeable after `@buhagee` reviews them. Before a listed owner authors a PR, add
+another trusted, write-enabled account to the wildcard CODEOWNERS rule through
+an independently reviewed change.
 
 ## Merge policy
 
-`main` requires a pull request and every check above. No approvals are
-required: with a single maintainer GitHub cannot require self-approval, so the
-gate is CI plus the no-direct-push rule.
+`main` requires a pull request, every check above, and an independent approving
+review. The last pusher cannot supply that approval, and a new push dismisses
+stale approvals. Because all paths have a CODEOWNER, an eligible owner must
+approve every revision before it can become production input.
 
 Renovate automerges patch and minor updates for both `stateless` and `stateful`
-services. Major updates remain manual. The `automerge-policy` job limits Renovate PRs to `versions.env` or the exact native runtime data-file allowlist.
+services after an independent approval. Major updates remain manual. The
+`automerge-policy` job limits Renovate PRs to `versions.env` or the exact native
+runtime data-file allowlist.
 
 Stateful patch/minor updates still may include migrations. The checks prove the
 image exists and Compose resolves; they do not prove the service upgrades
@@ -139,7 +147,8 @@ update confirm the watchdog's arming and fresh gateway baseline.
 1. Renovate opens a patch or minor PR touching only `versions.env` (or touching only `infrastructure/dev-agent/release.json` and `infrastructure/dev-agent/runtime/openchamber/package*.json`).
 2. It adds the `stateless`, `stateful`, or `native-runtime` label.
 3. CI runs the required checks.
-4. GitHub auto-merge merges when every check is green.
+4. A CODEOWNER who was not the last pusher approves the revision.
+5. GitHub auto-merge merges when every check is green.
 
 The `automerge-policy` job fails any Renovate PR that changes files outside
 `versions.env` or the allowlisted native runtime manifest files.
