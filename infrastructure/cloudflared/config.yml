@@ -1,5 +1,6 @@
 # Cloudflare Tunnel config — reference only.
-# In Docker mode, cloudflared uses --token flag (token embeds tunnel ID + credentials).
+# In Docker mode, cloudflared reads TUNNEL_TOKEN from its environment so the
+# credential is not exposed through the long-lived process command line.
 # This file is kept for documentation purposes only.
 #
 # tunnel: ${CLOUDFLARE_TUNNEL_ID}

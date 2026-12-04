@@ -25,6 +25,8 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 
 source "$ENV_FILE"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/immich-go-credentials.sh"
 
 # Validate required variables
 required_vars=("IMMICH_SERVER_URL" "IMMICH_API_KEY" "SOURCE_DEVICE" "SOURCE_MOUNT_PATH")
@@ -193,9 +195,8 @@ main() {
     
     # Build command
     local cmd=(
-        immich-go upload from-folder
+        run_immich_upload
         --server="$IMMICH_SERVER_URL"
-        --api-key="$IMMICH_API_KEY"
         --recursive=true
         --folder-as-album="${FOLDER_AS_ALBUM:-FOLDER}"
         --date-from-name=true
@@ -207,7 +208,6 @@ main() {
     # Add admin API key if provided and pause jobs is enabled
     if [[ "${PAUSE_IMMICH_JOBS:-false}" == "true" ]]; then
         if [[ -n "${IMMICH_ADMIN_API_KEY:-}" ]]; then
-            cmd+=(--admin-api-key="$IMMICH_ADMIN_API_KEY")
             cmd+=(--pause-immich-jobs=true)
         else
             cmd+=(--pause-immich-jobs=false)
