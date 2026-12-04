@@ -22,7 +22,8 @@ class NativeDeployHookTests(unittest.TestCase):
         self.calls = self.root / "calls"
         self.log = self.root / "deploy.log"
         self.backups = self.root / "backups"
-        for path in (self.repo, self.home, self.bin, self.backups):
+        self.control = self.root / "deploy-control"
+        for path in (self.repo, self.home, self.bin, self.backups, self.control):
             path.mkdir()
         self.env = os.environ | {
             "HOME": str(self.home),
@@ -33,6 +34,8 @@ class NativeDeployHookTests(unittest.TestCase):
             "TEST_CALLS": str(self.calls),
             "HEALTH_RESULT": "0",
             "NATIVE_RESULT": "0",
+            "FIXTURE_RUNNING_SERVICES": "traefik\nvaultwarden",
+            "FIXTURE_DECLARED_SERVICES": "traefik\nvaultwarden",
         }
         subprocess.run(["git", "init", "--bare", str(self.origin)],
                        check=True, capture_output=True)
@@ -45,6 +48,13 @@ class NativeDeployHookTests(unittest.TestCase):
             content = content.replace("/usr/local/sbin/qacey-dev-deploy", str(self.helper))
             content = content.replace("/mnt/hdd1/qacey/db-backups", str(self.backups))
             self.write(self.repo / "scripts/deploy" / name, content)
+        deploy_control = (ROOT / "scripts/lib/deploy-control.sh").read_text()
+        deploy_control = deploy_control.replace("/etc/qacey-deploy", str(self.control))
+        deploy_control = deploy_control.replace('[[ "$uid" != 0 ]]',
+                                                f'[[ "$uid" != {os.getuid()} ]]')
+        self.write(self.repo / "scripts/lib/deploy-control.sh", deploy_control)
+        self.desired = self.control / "desired-services"
+        self.desired.write_text("traefik\nvaultwarden\n")
         self.write(self.repo / "scripts/lib/alert.sh",
                    'send_alert() { printf "alert:%s\\n" "$1" >> "$TEST_CALLS"; }\n'
                    'observe_incident() { printf "incident:%s:%s\\n" "$1" "$2" >> "$TEST_CALLS"; }\n')
@@ -55,7 +65,7 @@ class NativeDeployHookTests(unittest.TestCase):
         self.write(self.repo / "scripts/testing/build-changed-images.sh",
                    'printf "build\\n" >> "$TEST_CALLS"\n')
         self.write(self.repo / "scripts/maintenance/platform-healthcheck.sh",
-                   'printf "health\\n" >> "$TEST_CALLS"\nexit "$HEALTH_RESULT"\n')
+                   'printf "health:%s\\n" "$*" >> "$TEST_CALLS"\nexit "$HEALTH_RESULT"\n')
         self.write(self.repo / "README.md", "initial\n")
         self.write(self.repo / "versions.env", "TRAEFIK_VERSION=v3.8.0\n")
         self.write(self.repo / "docker-compose.platform.yml", "services: {}\n")
@@ -69,6 +79,10 @@ exec "$@"
         self.write(self.bin / "docker", """#!/bin/bash
 printf 'docker:%s\\n' "$*" >> "$TEST_CALLS"
 if test "$1" = ps; then
+    if test "$2" = --filter; then
+        printf '%s\\n' "$FIXTURE_RUNNING_SERVICES"
+        exit 0
+    fi
     test "$2" = -aq || exit 97
     test "$3" = --filter && test "$4" = label=com.docker.compose.project=qacey-platform || exit 97
     test "$5" = --filter && test "$#" = 6 || exit 97
@@ -84,7 +98,12 @@ if test "$1" = ps; then
     exit 0
 fi
 if test "$1" = rm; then exit 0; fi
-if test "$1" = compose; then exit 0; fi
+if test "$1" = compose; then
+    case " $* " in
+        *" config --services "*) printf '%s\\n' "$FIXTURE_DECLARED_SERVICES" ;;
+    esac
+    exit 0
+fi
 exit 97
 """, executable=True)
         self.write(self.helper, """#!/bin/bash
@@ -155,8 +174,58 @@ exit "$NATIVE_RESULT"
         removes = [line for line in events if line.startswith("docker:rm ")]
         self.assertEqual(removes, ["docker:rm -f eee555", "docker:rm -f aaa111", "docker:rm -f ccc333", "docker:rm -f bbb222",
                                    "docker:rm -f ddd444"])
-        self.assertLess(events.index("health"), events.index(removes[0]))
+        self.assertLess(next(i for i, event in enumerate(events) if event.startswith("health:")), events.index(removes[0]))
         self.assertTrue(any(line.startswith("native:") for line in events))
+
+    def test_deploy_restarts_only_running_desired_services(self):
+        self.env["FIXTURE_RUNNING_SERVICES"] = "traefik"
+        self.env["FIXTURE_DECLARED_SERVICES"] = "traefik\nvaultwarden\nnew-public"
+        self.desired.write_text("traefik\nvaultwarden\nnew-public\n")
+        result = self.run_deploy(self.new_target())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        up = [line for line in self.events().splitlines()
+              if line.startswith("docker:compose ") and " up " in line]
+        self.assertEqual(len(up), 1)
+        self.assertTrue(up[0].endswith(" traefik"), up[0])
+        self.assertNotIn("vaultwarden", up[0])
+        self.assertNotIn("new-public", up[0])
+        self.assertIn("health:--gate-only --deployment-snapshot --expected-service traefik",
+                      self.events())
+
+    def test_empty_running_snapshot_never_falls_back_to_whole_project_up(self):
+        self.env["FIXTURE_RUNNING_SERVICES"] = ""
+        result = self.run_deploy(self.new_target())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compose_up = [line for line in self.events().splitlines()
+                      if line.startswith("docker:compose ") and " up " in line]
+        self.assertEqual(compose_up, [])
+        self.assertIn("health:--gate-only --deployment-snapshot", self.events())
+
+    def test_root_owned_hold_blocks_deployment_before_compose(self):
+        target = self.new_target()
+        (self.control / "hold").touch()
+        result = self.run_deploy(target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertNotIn("docker:", self.events())
+        self.assertNotIn("build\n", self.events())
+
+    def test_rollback_uses_snapshot_capable_gate_for_an_older_revision(self):
+        gate = self.repo / "scripts/maintenance/platform-healthcheck.sh"
+        self.write(gate, 'test "$*" = "--gate-only" || exit 2\n')
+        self.git("add", ".")
+        self.git("commit", "-m", "older health gate")
+        self.base = self.git("rev-parse", "HEAD")
+        (self.state / "last-good").write_text(self.base + "\n")
+        self.write(gate, 'test "$1" = "--gate-only" && test "$2" = "--deployment-snapshot" || exit 2\n'
+                         'test ! -f fail-target-health\n')
+        self.write(self.repo / "fail-target-health", "")
+        self.git("add", ".")
+        target = self.new_target()
+        result = self.run_deploy(target)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Rolled back to " + self.base, self.log.read_text())
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
 
     def test_failed_platform_and_rollback_never_invoke_native_updater(self):
         target = self.new_target()

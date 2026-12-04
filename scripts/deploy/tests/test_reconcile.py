@@ -28,6 +28,12 @@ class ReconcileTimerContractTests(unittest.TestCase):
         self.assertIn("failed-sha", text)
         self.assertIn("auto-deploy.sh", text)
 
+    def test_root_owned_hold_precedes_remote_reconciliation(self):
+        text = RECONCILE.read_text(encoding="utf-8")
+        self.assertIn("qacey_validate_deploy_control", text)
+        self.assertLess(text.index("qacey_deployment_is_held"),
+                        text.index("git fetch --quiet origin main"))
+
     def test_installer_enables_timer(self):
         text = INSTALLER.read_text(encoding="utf-8")
         self.assertIn("systemctl enable --now qacey-deploy-reconcile.timer", text)
