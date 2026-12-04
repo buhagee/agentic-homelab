@@ -34,8 +34,8 @@ class NativeDeployHookTests(unittest.TestCase):
             "TEST_CALLS": str(self.calls),
             "HEALTH_RESULT": "0",
             "NATIVE_RESULT": "0",
-            "RUNNING_SERVICES": "traefik\nvaultwarden",
-            "DECLARED_SERVICES": "traefik\nvaultwarden",
+            "FIXTURE_RUNNING_SERVICES": "traefik\nvaultwarden",
+            "FIXTURE_DECLARED_SERVICES": "traefik\nvaultwarden",
         }
         subprocess.run(["git", "init", "--bare", str(self.origin)],
                        check=True, capture_output=True)
@@ -80,7 +80,7 @@ exec "$@"
 printf 'docker:%s\\n' "$*" >> "$TEST_CALLS"
 if test "$1" = ps; then
     if test "$2" = --filter; then
-        printf '%s\\n' "$RUNNING_SERVICES"
+        printf '%s\\n' "$FIXTURE_RUNNING_SERVICES"
         exit 0
     fi
     test "$2" = -aq || exit 97
@@ -100,7 +100,7 @@ fi
 if test "$1" = rm; then exit 0; fi
 if test "$1" = compose; then
     case " $* " in
-        *" config --services "*) printf '%s\\n' "$DECLARED_SERVICES" ;;
+        *" config --services "*) printf '%s\\n' "$FIXTURE_DECLARED_SERVICES" ;;
     esac
     exit 0
 fi
@@ -174,12 +174,12 @@ exit "$NATIVE_RESULT"
         removes = [line for line in events if line.startswith("docker:rm ")]
         self.assertEqual(removes, ["docker:rm -f eee555", "docker:rm -f aaa111", "docker:rm -f ccc333", "docker:rm -f bbb222",
                                    "docker:rm -f ddd444"])
-        self.assertLess(events.index("health"), events.index(removes[0]))
+        self.assertLess(next(i for i, event in enumerate(events) if event.startswith("health:")), events.index(removes[0]))
         self.assertTrue(any(line.startswith("native:") for line in events))
 
     def test_deploy_restarts_only_running_desired_services(self):
-        self.env["RUNNING_SERVICES"] = "traefik"
-        self.env["DECLARED_SERVICES"] = "traefik\nvaultwarden\nnew-public"
+        self.env["FIXTURE_RUNNING_SERVICES"] = "traefik"
+        self.env["FIXTURE_DECLARED_SERVICES"] = "traefik\nvaultwarden\nnew-public"
         self.desired.write_text("traefik\nvaultwarden\nnew-public\n")
         result = self.run_deploy(self.new_target())
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -193,7 +193,7 @@ exit "$NATIVE_RESULT"
                       self.events())
 
     def test_empty_running_snapshot_never_falls_back_to_whole_project_up(self):
-        self.env["RUNNING_SERVICES"] = ""
+        self.env["FIXTURE_RUNNING_SERVICES"] = ""
         result = self.run_deploy(self.new_target())
         self.assertEqual(result.returncode, 0, result.stderr)
         compose_up = [line for line in self.events().splitlines()
