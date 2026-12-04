@@ -855,10 +855,7 @@ services:
       - "traefik.http.routers.scrutiny.rule=Host(`drive-health.${QACEY_DOMAIN}`)"
       - "traefik.http.routers.scrutiny.entrypoints=websecure"
       - "traefik.http.routers.scrutiny.tls.certresolver=${CERT_RESOLVER}"
-      - "traefik.http.routers.scrutiny.middlewares=secure-headers@file"
-      - "traefik.http.routers.scrutiny-cf.rule=Host(`drive-health.${QACEY_DOMAIN}`)"
-      - "traefik.http.routers.scrutiny-cf.entrypoints=cloudflared"
-      - "traefik.http.routers.scrutiny-cf.middlewares=secure-headers@file"
+      - "traefik.http.routers.scrutiny.middlewares=secure-headers@file,internal-only@file"
       - "traefik.http.services.scrutiny.loadbalancer.server.port=8080"
 
 networks:

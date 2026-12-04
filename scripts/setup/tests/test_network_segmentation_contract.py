@@ -5,6 +5,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMPOSE = REPO_ROOT / "docker-compose.platform.yml"
+MIDDLEWARES = (
+    REPO_ROOT / "infrastructure" / "traefik" / "config" / "dynamic" / "middlewares.yml.tmpl"
+)
+ORACLE_PASSTHROUGH = (
+    REPO_ROOT / "infrastructure" / "traefik" / "oracle" / "dynamic" / "passthrough.yml"
+)
 
 DATA_NETWORKS = {
     "immich-data": {"immich-postgres", "immich-redis", "immich-server"},
@@ -123,6 +129,31 @@ class NetworkSegmentationContractTests(unittest.TestCase):
                 if has_network(service_block(self.text, name), network)
             }
             self.assertEqual(members, expected, network)
+
+    def test_scrutiny_dashboard_uses_only_the_private_home_route(self):
+        block = service_block(self.text, "scrutiny")
+        self.assertIn("traefik.http.routers.scrutiny.entrypoints=websecure", block)
+        self.assertIn(
+            "traefik.http.routers.scrutiny.middlewares=secure-headers@file,internal-only@file",
+            block,
+        )
+        self.assertNotIn("traefik.http.routers.scrutiny-cf", block)
+
+    def test_oracle_edge_does_not_forward_scrutiny(self):
+        text = ORACLE_PASSTHROUGH.read_text(encoding="utf-8")
+        route = text.split("    scrutiny-deny:\n", 1)[1].split("    home-server:\n", 1)[0]
+        self.assertIn('rule: "Host(`drive-health.${QACEY_DOMAIN}`)"', route)
+        self.assertIn("service: noop@internal", route)
+        self.assertNotIn("home-server-svc", route)
+        self.assertIn("priority: 200", route)
+        self.assertIn("priority: 100", text.split("    home-server:\n", 1)[1])
+
+    def test_scrutiny_private_route_allows_lan_and_wireguard_ranges(self):
+        text = MIDDLEWARES.read_text(encoding="utf-8")
+        internal = text.split("    internal-only:\n", 1)[1].split("    # ── U-12", 1)[0]
+        self.assertIn("ipAllowList:", internal)
+        for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+            self.assertIn(cidr, internal)
 
 
 if __name__ == "__main__":
