@@ -11,7 +11,8 @@ class ServiceHealthcheckContractTests(unittest.TestCase):
         text = COMPOSE.read_text(encoding="utf-8")
         block = text.split("  crawl4ai:\n", 1)[1].split("  mcp-crawl4ai:\n", 1)[0]
         self.assertIn("healthcheck:", block)
-        self.assertIn("('127.0.0.1', 11235)", block)
+        self.assertIn("endswith(':2BE3')", block)
+        self.assertIn("/proc/net/tcp", block)
 
 if __name__ == "__main__":
     unittest.main()

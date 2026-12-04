@@ -9,6 +9,7 @@ import os
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from url_policy import validate_public_http_url
 
 CRAWL4AI_BASE = os.getenv("CRAWL4AI_BASE_URL", "http://crawl4ai:11235")
 CRAWL4AI_TOKEN = os.getenv("CRAWL4AI_API_TOKEN", "").strip()
@@ -38,11 +39,12 @@ async def scrape_url(url: str) -> str:
     Args:
         url: The full URL to scrape (must start with http:// or https://)
     """
+    validated_url = validate_public_http_url(url)
     async with httpx.AsyncClient(timeout=90) as client:
         resp = await client.post(
             f"{CRAWL4AI_BASE}/md",
             headers=CRAWL4AI_HEADERS,
-            json={"url": url, "f": "fit"},
+            json={"url": validated_url, "f": "fit"},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -69,10 +71,11 @@ async def crawl_urls(urls: list[str]) -> str:
     async with httpx.AsyncClient(timeout=120) as client:
         for url in urls:
             try:
+                validated_url = validate_public_http_url(url)
                 resp = await client.post(
                     f"{CRAWL4AI_BASE}/md",
                     headers=CRAWL4AI_HEADERS,
-                    json={"url": url, "f": "fit"},
+                    json={"url": validated_url, "f": "fit"},
                 )
                 resp.raise_for_status()
                 data = resp.json()

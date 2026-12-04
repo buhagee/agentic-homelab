@@ -684,16 +684,64 @@ services:
 
   # ── U-03: MCP — Crawl4AI (Admin MCP — self-hosted, free web scraping) ───
 
+  crawl4ai-netguard:
+    build:
+      context: ${PLATFORM_DIR}/services/crawl4ai-netguard
+      dockerfile: Dockerfile
+    image: qacey/crawl4ai-netguard:local
+    container_name: crawl4ai-netguard
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    networks:
+      crawl4ai-control:
+        aliases:
+          - crawl4ai
+      crawl4ai-egress: {}
+    read_only: true
+    tmpfs:
+      - /run:size=1m,noexec,nosuid,nodev
+    deploy:
+      resources:
+        limits:
+          memory: 32m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/sbin/check-egress-policy.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   crawl4ai:
     image: unclecode/crawl4ai:${CRAWL4AI_VERSION}
     container_name: crawl4ai
     restart: unless-stopped
+    depends_on:
+      crawl4ai-netguard:
+        condition: service_healthy
+    network_mode: "service:crawl4ai-netguard"
     shm_size: '1gb'
     environment:
-      - CRAWL4AI_API_TOKEN=${CRAWL4AI_API_TOKEN}
-    networks:
-      - qacey-proxy
-      - qacey-internal
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      NO_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+      no_proxy: ""
+    cap_drop:
+      - NET_ADMIN
     deploy:
       resources:
         limits:
@@ -701,7 +749,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 11235), 3).close()\""]
+      test: ["CMD", "python3", "-c", "assert any(row.split()[1].endswith(':2BE3') and row.split()[3] == '0A' for row in open('/proc/net/tcp'))"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -720,7 +768,8 @@ services:
     container_name: mcp-crawl4ai
     restart: unless-stopped
     depends_on:
-      - crawl4ai
+      crawl4ai:
+        condition: service_healthy
     environment:
       CRAWL4AI_BASE_URL: http://crawl4ai:11235
       CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN}
@@ -731,6 +780,7 @@ services:
     networks:
       - qacey-proxy
       - qacey-internal
+      - crawl4ai-control
     deploy:
       resources:
         limits:
@@ -871,6 +921,11 @@ networks:
   qacey-mcp-internal:
     name: qacey-mcp-internal
     internal: true
+  crawl4ai-control:
+    name: qacey-crawl4ai-control
+    internal: true
+  crawl4ai-egress:
+    name: qacey-crawl4ai-egress
   ollama-data:
     name: qacey-ollama-data
     internal: true
