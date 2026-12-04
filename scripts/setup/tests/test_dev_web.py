@@ -469,13 +469,15 @@ class GatewayFixtureTests(unittest.TestCase):
              'handle': [{'handler': 'static_response', 'status_code': 421}]},
             {'handle': [{'handler': 'reverse_proxy', 'upstreams': [{'dial': 'unix/' + str(backend)}]}]}
         ]}}}}}
+        server = good['apps']['http']['servers']['srv0']
+        server['routes'] = [{'handle': [{'handler': 'subroute', 'routes': server['routes']}]}]
         self.fixture.check_adapted_transport(good, port, backend)
         import copy
         public = copy.deepcopy(good)
         public['apps']['http']['servers']['srv0']['listen'] = [':48888']
         with self.assertRaises(AssertionError): self.fixture.check_adapted_transport(public, port, backend)
         implicit = copy.deepcopy(good)
-        implicit['apps']['http']['servers']['srv0']['routes'][1]['match'] = [{'host': ['127.0.0.1']}]
+        implicit['apps']['http']['servers']['srv0']['routes'][0]['match'] = [{'host': ['127.0.0.1']}]
         with self.assertRaises(AssertionError): self.fixture.check_adapted_transport(implicit, port, backend)
 
 
