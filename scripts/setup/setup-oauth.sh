@@ -70,6 +70,30 @@ wait_for() {
   exit 1
 }
 
+# Send authentication headers over an inherited descriptor and JSON over
+# stdin. Neither reusable credentials nor secret-bearing request bodies are
+# copied into curl's process arguments.
+immich_request() {
+  local method="$1"
+  local path="$2"
+  local header_data=""
+
+  if [[ -n "${IMMICH_AUTH_HEADER:-}" ]]; then
+    header_data+="${IMMICH_AUTH_HEADER}"$'\n'
+  fi
+
+  if [[ $# -eq 3 ]]; then
+    local body="$3"
+    header_data+="Content-Type: application/json"$'\n'
+    curl -s --request "${method}" "${IMMICH_URL}${path}" \
+      --header @/dev/fd/3 --data-binary @- \
+      3<<<"${header_data}" <<<"${body}" 2>/dev/null
+  else
+    curl -s --request "${method}" "${IMMICH_URL}${path}" \
+      --header @/dev/fd/3 3<<<"${header_data}" 2>/dev/null
+  fi
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # IMMICH
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -79,9 +103,19 @@ wait_for "Immich" "${IMMICH_URL}/api/server/ping"
 
 # Step 1: Create admin account (first user = admin)
 info "Creating Immich admin account (${ADMIN_EMAIL})..."
-REGISTER_RESP=$(curl -s -X POST "${IMMICH_URL}/api/auth/admin-sign-up" \
-  -H "Content-Type: application/json" \
-  -d "{\"email\":\"${ADMIN_EMAIL}\",\"password\":\"${ADMIN_PASSWORD}\",\"name\":\"Admin\"}" 2>/dev/null)
+REGISTER_BODY=$(
+  ADMIN_EMAIL="${ADMIN_EMAIL}" ADMIN_PASSWORD="${ADMIN_PASSWORD}" python3 - <<'PY'
+import json
+import os
+
+print(json.dumps({
+    "email": os.environ["ADMIN_EMAIL"],
+    "password": os.environ["ADMIN_PASSWORD"],
+    "name": "Admin",
+}))
+PY
+)
+REGISTER_RESP=$(immich_request POST "/api/auth/admin-sign-up" "${REGISTER_BODY}")
 
 if echo "${REGISTER_RESP}" | grep -q '"id"'; then
   success "Admin account created"
@@ -98,7 +132,7 @@ if [[ -n "${IMMICH_API_KEY}" ]]; then
   IMMICH_TOKEN=""
   IMMICH_AUTH_HEADER="x-api-key: ${IMMICH_API_KEY}"
   # Verify the key works
-  CHECK=$(curl -s "${IMMICH_URL}/api/users/me" -H "${IMMICH_AUTH_HEADER}" 2>/dev/null)
+  CHECK=$(immich_request GET "/api/users/me")
   if echo "${CHECK}" | grep -q '"email"'; then
     success "Authenticated via API key"
   else
@@ -107,9 +141,18 @@ if [[ -n "${IMMICH_API_KEY}" ]]; then
   fi
 else
   info "Logging in to Immich (password)..."
-  LOGIN_RESP=$(curl -s -X POST "${IMMICH_URL}/api/auth/login" \
-    -H "Content-Type: application/json" \
-    -d "{\"email\":\"${ADMIN_EMAIL}\",\"password\":\"${ADMIN_PASSWORD}\"}" 2>/dev/null)
+  LOGIN_BODY=$(
+    ADMIN_EMAIL="${ADMIN_EMAIL}" ADMIN_PASSWORD="${ADMIN_PASSWORD}" python3 - <<'PY'
+import json
+import os
+
+print(json.dumps({
+    "email": os.environ["ADMIN_EMAIL"],
+    "password": os.environ["ADMIN_PASSWORD"],
+}))
+PY
+  )
+  LOGIN_RESP=$(immich_request POST "/api/auth/login" "${LOGIN_BODY}")
 
   IMMICH_TOKEN=$(echo "${LOGIN_RESP}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('accessToken',''))" 2>/dev/null)
 
@@ -125,8 +168,7 @@ fi
 
 # Step 3: Get current system config
 info "Fetching current Immich system config..."
-CURRENT_CONFIG=$(curl -s "${IMMICH_URL}/api/system-config" \
-  -H "${IMMICH_AUTH_HEADER}" 2>/dev/null)
+CURRENT_CONFIG=$(immich_request GET "/api/system-config")
 
 # Step 4: Merge OAuth config into current config
 info "Configuring Google OAuth in Immich..."
@@ -167,10 +209,7 @@ PYEOF
 OAUTH_CONFIG=$(echo "${CURRENT_CONFIG}" | python3 "${TMPPY}")
 rm -f "${TMPPY}"
 
-UPDATE_RESP=$(curl -s -X PUT "${IMMICH_URL}/api/system-config" \
-  -H "${IMMICH_AUTH_HEADER}" \
-  -H "Content-Type: application/json" \
-  -d "${OAUTH_CONFIG}" 2>/dev/null)
+UPDATE_RESP=$(immich_request PUT "/api/system-config" "${OAUTH_CONFIG}")
 
 if echo "${UPDATE_RESP}" | python3 -c "import sys,json; d=json.load(sys.stdin); exit(0 if d.get('oauth',{}).get('enabled') else 1)" 2>/dev/null; then
   success "Google OAuth configured in Immich"
@@ -184,8 +223,7 @@ fi
 # The workflow is: log in via Google OAuth first (which auto-registers you),
 # then log back in as the bootstrap admin and delete it — OR use the web UI.
 info "Fetching Immich admin user ID..."
-ADMIN_USER=$(curl -s "${IMMICH_URL}/api/admin/users" \
-  -H "${IMMICH_AUTH_HEADER}" 2>/dev/null | \
+ADMIN_USER=$(immich_request GET "/api/admin/users" | \
   python3 -c "
 import sys, json
 users = json.load(sys.stdin)
@@ -207,13 +245,7 @@ if [[ -n "${ADMIN_USER}" ]]; then
   warn "  4. Log out, log back in as your Google account"
   warn "  5. Delete the bootstrap admin from Administration → Users"
   warn ""
-  warn "Or run this after step 3 to delete via API (using a fresh token):"
-  warn "  TOKEN=\$(curl -s -X POST ${IMMICH_URL}/api/auth/login \\"
-  warn "    -H 'Content-Type: application/json' \\"
-  warn "    -d '{\"email\":\"${ADMIN_EMAIL}\",\"password\":\"${ADMIN_PASSWORD}\"}' \\"
-  warn "    | python3 -c \"import sys,json; print(json.load(sys.stdin)['accessToken'])\")"
-  warn "  curl -X DELETE '${IMMICH_URL}/api/admin/users/${ADMIN_USER}?force=true' \\"
-  warn "    -H \"Authorization: Bearer \${TOKEN}\""
+  warn "Use the authenticated Immich web UI for deletion so credentials are not copied into shell history or process arguments."
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════

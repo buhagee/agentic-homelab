@@ -107,7 +107,11 @@ services:
     # NOTE (U-11): cloudflared is kept as fallback during WireGuard migration.
     # Remove this service after WireGuard tunnel is verified stable.
     # See aidlc-docs/construction/u-11/u-11-design.md — "Cloudflared removal (deferred)"
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    environment:
+      # cloudflared reads TUNNEL_TOKEN directly; keeping it out of command
+      # prevents the long-lived connector credential appearing in /proc/*/cmdline.
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN}"
+    command: tunnel --no-autoupdate run
     networks:
       - qacey-proxy
     deploy:

@@ -18,7 +18,9 @@ Reliable batch upload script for uploading large media collections from external
 
 ## Prerequisites
 
-1. **immich-go** installed and in PATH
+1. **immich-go** installed and in PATH. The installed version must advertise
+   `IMMICH_API_KEY` or `IMMICH_GO_API_KEY` environment support in
+   `immich-go upload from-folder --help`; the scripts fail closed otherwise.
    ```bash
    # Download from releases
    wget https://github.com/simulot/immich-go/releases/latest/download/immich-go_Linux_x86_64.tar.gz
@@ -376,9 +378,9 @@ But due to the worker pool deadlock bug, use the sequential script for reliabili
 ### Upload Multiple Specific Folders
 ```bash
 # Edit the script or run immich-go directly
+export IMMICH_API_KEY
 immich-go upload from-folder \
   --server="$IMMICH_SERVER_URL" \
-  --api-key="$IMMICH_API_KEY" \
   --recursive=true \
   /mnt/elements/Photos/2020 \
   /mnt/elements/Photos/2021 \
@@ -388,9 +390,9 @@ immich-go upload from-folder \
 ### Use Shell Glob Patterns
 ```bash
 # Upload all folders matching pattern
+export IMMICH_API_KEY
 immich-go upload from-folder \
   --server="$IMMICH_SERVER_URL" \
-  --api-key="$IMMICH_API_KEY" \
   --recursive=true \
   /mnt/elements/Photos/202*
 ```
@@ -413,6 +415,7 @@ immich-go upload from-folder \
 1. **API Key Security**
    - Never commit `immich-bulk-upload.env` to git
    - It's already in `.gitignore`
+   - Export keys through the advertised immich-go environment contract; never add them to CLI flags
    - Rotate API keys periodically
 
 2. **Localhost vs Remote URL**

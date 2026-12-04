@@ -29,6 +29,10 @@ CONF_FILE="${SCRIPT_DIR}/immich-face-to-album.conf"
 ENV_FILE="${SCRIPT_DIR}/immich-face-to-album.env"
 LOG_DIR="${SCRIPT_DIR}/logs"
 LOG_FILE="${LOG_DIR}/face-to-album-$(date +%Y%m%d-%H%M%S).log"
+PLUGIN_DIR="/opt/qacey/immich-plugins/face-to-album"
+PLUGIN_PYTHON="${PLUGIN_DIR}/venv/bin/python"
+PLUGIN_SCRIPT="${PLUGIN_DIR}/immich_face_to_album/__main__.py"
+PLUGIN_LAUNCHER="${SCRIPT_DIR}/run-plugin.py"
 
 # Colors
 RED='\033[0;31m'
@@ -65,22 +69,19 @@ usage() {
 }
 
 check_plugin() {
-    local plugin_dir="/opt/qacey/immich-plugins/face-to-album"
-    local venv_python="${plugin_dir}/venv/bin/python"
-    local main_script="${plugin_dir}/immich_face_to_album/__main__.py"
-
-    if [[ ! -f "$venv_python" ]]; then
-        log_error "Plugin venv not found at: $venv_python"
+    if [[ ! -f "$PLUGIN_PYTHON" ]]; then
+        log_error "Plugin venv not found at: $PLUGIN_PYTHON"
         log_error "Run: bash scripts/setup/setup-immich-plugins.sh"
         exit 1
     fi
-    if [[ ! -f "$main_script" ]]; then
-        log_error "Plugin script not found at: $main_script"
+    if [[ ! -f "$PLUGIN_SCRIPT" ]]; then
+        log_error "Plugin script not found at: $PLUGIN_SCRIPT"
         exit 1
     fi
-
-    # Return a callable: "python /path/to/__main__.py"
-    echo "$venv_python $main_script"
+    if [[ ! -f "$PLUGIN_LAUNCHER" ]]; then
+        log_error "Credential-safe plugin launcher not found at: $PLUGIN_LAUNCHER"
+        exit 1
+    fi
 }
 
 # Resolve the API key for a given user token (JUSTIN, ANNIQUE, ...)
@@ -136,9 +137,7 @@ validate_mapping() {
 # Run a single mapping
 run_mapping() {
     local name="$1"
-    local plugin_bin="$2"
-    local plugin_args="$3"
-    local dry_run="$4"
+    local dry_run="$2"
 
     local user_var="MAPPING_${name}_USER"
     local faces_var="MAPPING_${name}_FACES"
@@ -162,8 +161,9 @@ run_mapping() {
     log_info "  Faces  : ${faces}"
     log_info "  AND    : ${require_all}"
 
-    # Build command
-    local cmd=("$plugin_bin" $plugin_args --key "$api_key" --server "$IMMICH_SERVER_URL" --album "$album")
+    # The launcher reads the key from its environment and creates the plugin's
+    # Python-level argv in memory. Its OS command line contains only safe args.
+    local cmd=("$PLUGIN_PYTHON" "$PLUGIN_LAUNCHER" "$PLUGIN_SCRIPT" --server "$IMMICH_SERVER_URL" --album "$album")
 
     for face_id in $faces; do
         cmd+=(--face "$face_id")
@@ -174,14 +174,12 @@ run_mapping() {
     fi
 
     if [[ "$dry_run" == "true" ]]; then
-        # Redact the key in dry-run output
-        local display_cmd=("${cmd[@]/$api_key/<api-key>}")
-        log_warning "  DRY RUN — would execute: ${display_cmd[*]}"
+        log_warning "  DRY RUN — would execute: ${cmd[*]}"
         return 0
     fi
 
     log_info "  Running sync..."
-    if "${cmd[@]}" 2>&1 | tee -a "$LOG_FILE"; then
+    if IMMICH_FACE_TO_ALBUM_API_KEY="$api_key" "${cmd[@]}" 2>&1 | tee -a "$LOG_FILE"; then
         log_success "  Mapping '${label}' completed"
     else
         log_error "  Mapping '${label}' failed — check log: $LOG_FILE"
@@ -269,9 +267,7 @@ main() {
         mappings_to_run=("${all_mappings[@]}")
     fi
 
-    local plugin_bin
-    local plugin_args
-    read -r plugin_bin plugin_args <<< "$(check_plugin)"
+    check_plugin
 
     log_info "============================================"
     log_info "Immich Face-to-Album Sync"
@@ -288,7 +284,7 @@ main() {
 
     for name in "${mappings_to_run[@]}"; do
         if validate_mapping "$name"; then
-            if run_mapping "$name" "$plugin_bin" "$plugin_args" "$dry_run"; then
+            if run_mapping "$name" "$dry_run"; then
                 (( success++ )) || true
             else
                 (( failed++ )) || true
