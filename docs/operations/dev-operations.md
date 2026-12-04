@@ -74,7 +74,9 @@ To edit grants, stop the socket and any accepted requests first, then edit the
 root-owned policy via `sudoedit`. The broker validates policy on every request.
 For an existing installation, upgrade the broker and CLI from a reviewed
 checkout and merge the desired entries from `infrastructure/dev-ops/settings.example.json`
-into the live policy, keeping the installed operator name and existing grants:
+into the live policy, keeping the installed operator name and supported grants.
+Remove the retired `gateway` and `sudo` keys when updating the policy. The broker
+ignores these two keys in older installed policies. New installer input rejects them:
 
 ```sh
 sudo systemctl stop qacey-dev-ops.socket

@@ -131,6 +131,17 @@ class OperationsTests(unittest.TestCase):
         lock.assert_called_once_with(self.operator)
         close.assert_called_once_with(9)
 
+    def test_installed_legacy_policy_keeps_only_supported_grants(self):
+        old = dict(self.settings, gateway={"adapter": ["status"]}, sudo=True)
+        with patch.object(ops, "root_file", return_value=old), patch.object(ops, "identity") as identity, patch.object(ops.pwd, "getpwnam", return_value=self.operator):
+            identity.return_value.pw_uid = 2001
+            settings, _, operator = ops.policy()
+        self.assertEqual(settings, self.settings)
+        self.assertEqual(ops.dispatch({"action": "list"}, settings, operator)["containers"], self.settings["containers"])
+        for request in ({"action": "status", "kind": "gateway", "target": "adapter"}, {"action": "sudo", "argv": ["id"]}):
+            with self.assertRaises(ops.Denied):
+                ops.dispatch(request, settings, operator)
+
     def test_broker_rejects_legacy_sudo_requests_and_grants(self):
         with self.assertRaises(ops.Denied):
             ops.validate_settings(dict(self.settings, sudo=True))

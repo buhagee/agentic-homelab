@@ -97,6 +97,10 @@ def identity():
 
 def policy():
     value = root_file(POLICY)
+    # Ignore retired grants only when loading an already-installed policy.
+    if isinstance(value, dict):
+        value.pop("gateway", None)
+        value.pop("sudo", None)
     validate_settings(value)
     account = identity()
     operator = pwd.getpwnam(value["operator"])
