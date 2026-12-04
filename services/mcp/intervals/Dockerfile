@@ -17,8 +17,8 @@ RUN sed -i \
     src/intervals_mcp_server/mcp_instance.py
 
 # Custom entry point: reads Authorization header → contextvar → get_config()
-# so the shared container works for multiple users without API_KEY env var.
-COPY run.py /app/run.py
+# so the shared container can use each caller's API key.
+COPY authorization.py run.py /app/
 
 ENV MCP_TRANSPORT=streamable-http
 ENV HOST=0.0.0.0
