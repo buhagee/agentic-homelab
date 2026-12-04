@@ -29,3 +29,11 @@ At the browser prompt Codex can use Playwright directly, for example `await page
 From another terminal, run `infrastructure/dev-agent/live-browser status /PRINTED/SESSION` or `infrastructure/dev-agent/live-browser stop /PRINTED/SESSION`. At the browser prompt, `.exit` closes it gracefully. The launcher removes the session directory after its children exit. Close the laptop SSH tunnel separately. After an unclean machine shutdown, verify processes have exited before removing a leftover session directory.
 
 The initial entry point is direct SSH. Verify the viewer and Playwright prompt independently from managed tmux and OpenChamber before enabling those entry points. Their services use private temporary directories. Installation and upgrades are operator actions. Publication of this checkout does not start a browser.
+
+## Watch through Qacey login
+
+Open **Watch browser** at `https://YOUR-QACEY-DEVELOPMENT-HOST/watch-browser`. The gateway applies its existing OIDC email allowlist to the viewer and its WebSocket. Everyone on that allowlist can interact with the explicitly shared display. One shared session is available at a time. Other sessions keep their private SSH viewer.
+
+Install the distro packages `novnc` and `websockify` on the host. Substitute the installation's development account for `@USER@` in `infrastructure/dev-agent/web/watch-browser.tmpfiles.in`, install it as root at `/etc/tmpfiles.d/qacey-watch-browser.conf`, and run `systemd-tmpfiles --create /etc/tmpfiles.d/qacey-watch-browser.conf`. This prepares the private bridge directory and publishes the distribution's viewer assets into the adapter's existing read-only mount. Refresh the root-owned asset copy after noVNC upgrades. Deploy the gateway template through Qacey's usual release process.
+
+Start the session inside a dedicated tmux terminal with `infrastructure/dev-agent/live-browser start ~/projects/PROJECT --channel chrome --watch`. The same link works for subsequent shared sessions. Exit the browser prompt to end sharing, or use the existing stop command. A viewer can reconnect through the link after a gateway or session timeout.

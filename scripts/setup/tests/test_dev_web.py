@@ -78,6 +78,18 @@ class WebTests(unittest.TestCase):
         self.assertIn('respond @noWsOrigin 403', caddy)
         self.assertIn('respond @noMutationOrigin 403', caddy)
 
+    def test_watch_socket_uses_authenticated_gateway_and_origin_checks(self):
+        files = self.web.render(self.settings, self.identity, self.versions, ASSETS / 'web')
+        caddy = files['Caddyfile'].decode()
+        self.assertIn('path /watch-browser/websockify', caddy)
+        self.assertIn('header Origin https://dev.example.test', caddy)
+        bridge = caddy.index('reverse_proxy @watchSocket unix//run/qacey-dev-proxy/watch/bridge.sock')
+        for denial in ('respond @wrongHost 421', 'respond @wrongOrigin 403', 'respond @noWsOrigin 403'):
+            self.assertLess(caddy.index(denial), bridge)
+        self.assertIn('header_up -Cookie', caddy)
+        self.assertIn('header_up -Authorization', caddy)
+        self.assertIn('root * /run/qacey-dev-proxy/novnc', caddy)
+
     def test_oracle_route_overrides_only_the_development_hostname(self):
         files = self.web.render(self.settings, self.identity, self.versions, ASSETS / 'web')
         edge = files['oracle-dev-route.yml'].decode()
