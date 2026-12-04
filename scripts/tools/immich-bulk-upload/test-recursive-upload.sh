@@ -23,6 +23,8 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 
 source "$ENV_FILE"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/immich-go-credentials.sh"
 
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}Testing immich-go Recursive Upload${NC}"
@@ -57,9 +59,8 @@ echo -e "${BLUE}Running DRY RUN test...${NC}"
 echo -e "${YELLOW}Watch to see if it scans ALL folders or stops partway through${NC}"
 echo ""
 
-immich-go upload from-folder \
+run_immich_upload \
   --server="$IMMICH_SERVER_URL" \
-  --api-key="$IMMICH_API_KEY" \
   --recursive=true \
   --dry-run \
   --log-level=INFO \

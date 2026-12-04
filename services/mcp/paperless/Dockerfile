@@ -9,6 +9,7 @@ RUN npm install -g @nloui/paperless-mcp@latest
 
 WORKDIR /app
 COPY entrypoint.sh /entrypoint.sh
+COPY launch-paperless.cjs /launch-paperless.cjs
 RUN chmod +x /entrypoint.sh
 
 EXPOSE 8000

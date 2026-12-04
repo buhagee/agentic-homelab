@@ -8,4 +8,6 @@ if [[ -z "${PAPERLESS_BASE_URL:-}" || -z "${PAPERLESS_API_TOKEN:-}" ]]; then
   exec sleep infinity
 fi
 
-exec paperless-mcp "$PAPERLESS_BASE_URL" "$PAPERLESS_API_TOKEN" --http --port 8000 --host 0.0.0.0
+# The launcher adds the URL and token to Node's in-memory argv only after the
+# process starts, so /proc/*/cmdline contains no Paperless credential.
+exec node /launch-paperless.cjs --http --port 8000 --host 0.0.0.0
