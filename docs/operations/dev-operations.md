@@ -46,7 +46,7 @@ From a reviewed checkout in the operator terminal:
 Set operator to the actual deployment account. Example container entry (only
 if this is the exact existing Compose service and you approve its output/actions):
 
-    "containers": {"searxng": ["status", "logs", "restart"]}
+    "containers": {"scrutiny": ["status", "logs", "restart"]}
 
 Preview the selection. Verify the installed units, then activate explicitly:
 
@@ -58,8 +58,8 @@ Preview the selection. Verify the installed units, then activate explicitly:
 
 From either harness, run the same unprivileged command:
 
-    qacey-dev-ops status containers searxng
-    qacey-dev-ops logs containers searxng
+    qacey-dev-ops status containers scrutiny
+    qacey-dev-ops logs containers scrutiny
     qacey-dev-ops status units qacey-db-backup.service
     qacey-dev-ops status units qacey-dev-proxy.socket
     qacey-dev-ops status containers traefik
@@ -68,7 +68,7 @@ From either harness, run the same unprivileged command:
 
 Only after explicit authorization, and only if listed:
 
-    qacey-dev-ops restart containers searxng
+    qacey-dev-ops restart containers scrutiny
 
 To revoke access, disable the socket, stop any accepted request instances
 and verify none remain. Docker operations already accepted by the daemon may

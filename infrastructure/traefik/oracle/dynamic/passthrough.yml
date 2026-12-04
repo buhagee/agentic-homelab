@@ -95,6 +95,18 @@ http:
       service: noop@internal
       priority: 50
 
+    # ── Scrutiny — private dashboard, never forwarded from the public edge ───
+    # The home route is LAN/VPN-only. Terminate matching public requests here so
+    # the wildcard router cannot make the Oracle WireGuard peer appear private.
+    scrutiny-deny:
+      rule: "Host(`drive-health.${QACEY_DOMAIN}`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      service: noop@internal
+      priority: 200
+
     # ── Home server — all other *.${QACEY_DOMAIN} subdomains ───────────────────
     # Wildcard catch-all: forwards to home server Traefik via WireGuard tunnel.
     # Home Traefik handles per-service routing based on Host header.
