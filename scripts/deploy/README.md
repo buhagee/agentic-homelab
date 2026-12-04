@@ -8,6 +8,7 @@ The platform deploy checks the remaining stack before removing retired Compose
 containers. It targets the old Docker OpenCode server and controller, both
 Hermes agents and WebUI services, and the Hermes sandbox and its proxy. Matching
 requires the `qacey-platform` project label and an exact retired service label.
+The same cleanup retires Intervals MCP, SearXNG, Crawl4AI and their MCP adapters.
 Native Codex, OpenChamber's OpenCode runtime and the native development gateway
 have separate lifecycles. Retirement also stops the Hermes-only Mnemo database
 and its recurring database dumps. Container removal does not remove bind-mounted

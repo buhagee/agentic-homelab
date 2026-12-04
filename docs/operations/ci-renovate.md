@@ -99,8 +99,8 @@ branch-protection bypass actor; it must still satisfy approvals and checks.
 
 ## Update policy
 
-- Stateless whitelist: `traefik`, `cloudflare/cloudflared`, `searxng/searxng`,
-  `unclecode/crawl4ai`, `ghcr.io/analogj/scrutiny`,
+- Stateless whitelist: `traefik`, `cloudflare/cloudflared`,
+  `ghcr.io/analogj/scrutiny`,
   `quay.io/oauth2-proxy/oauth2-proxy`.
 - Stateless `patch` and `minor`: labelled `stateless` and automerged.
 - Stateful packages: labelled `stateful`. `patch` and `minor` automerge.

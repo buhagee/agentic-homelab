@@ -40,8 +40,8 @@ start time.
 | Area | Examples |
 | --- | --- |
 | Edge and routing | Traefik, Cloudflared, CrowdSec |
-| MCP tools | Search, academic papers, Crawl4AI, Paperless |
-| Media and documents | Immich, Paperless-ngx, SearXNG, Crawl4AI |
+| MCP tools | Academic papers, Paperless |
+| Media and documents | Immich, Paperless-ngx |
 | Personal | Vaultwarden, Home Assistant, AdGuard Home |
 | Data | PostgreSQL, Redis, Ollama |
 
