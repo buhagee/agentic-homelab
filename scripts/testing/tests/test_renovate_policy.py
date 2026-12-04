@@ -9,8 +9,6 @@ CONFIG = REPO_ROOT / "renovate.json"
 STATELESS = {
     "traefik",
     "cloudflare/cloudflared",
-    "searxng/searxng",
-    "unclecode/crawl4ai",
     "ghcr.io/analogj/scrutiny",
     "quay.io/oauth2-proxy/oauth2-proxy",
     "caddy",

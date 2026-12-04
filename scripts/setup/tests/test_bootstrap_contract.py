@@ -49,7 +49,7 @@ class BootstrapContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as platform:
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", 'PLATFORM_DIR="$1"\nunset OPENCODE_PASSWORD\n'
-                 + script[start:end] + 'test -n "$CRAWL4AI_API_TOKEN"\n', "bootstrap-test", platform],
+                 + script[start:end] + 'test -n "$IMMICH_DB_PASSWORD"\n', "bootstrap-test", platform],
                 capture_output=True, text=True, check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)

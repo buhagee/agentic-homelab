@@ -74,6 +74,7 @@ if test "$1" = ps; then
     test "$5" = --filter && test "$#" = 6 || exit 97
     if test "${RETIRED_FIXTURE:-0}" = 1; then
         case "$6" in
+            label=com.docker.compose.service=mcp-intervals) echo eee555 ;;
             label=com.docker.compose.service=skillclaw) echo aaa111 ;;
             label=com.docker.compose.service=hermes-justin) echo bbb222 ;;
             label=com.docker.compose.service=opencode-docker-control) echo ccc333 ;;
@@ -152,7 +153,7 @@ exit "$NATIVE_RESULT"
         self.assertEqual(result.returncode, 0, result.stderr)
         events = self.events().splitlines()
         removes = [line for line in events if line.startswith("docker:rm ")]
-        self.assertEqual(removes, ["docker:rm -f aaa111", "docker:rm -f ccc333", "docker:rm -f bbb222",
+        self.assertEqual(removes, ["docker:rm -f eee555", "docker:rm -f aaa111", "docker:rm -f ccc333", "docker:rm -f bbb222",
                                    "docker:rm -f ddd444"])
         self.assertLess(events.index("health"), events.index(removes[0]))
         self.assertTrue(any(line.startswith("native:") for line in events))

@@ -179,6 +179,7 @@ refresh_native_development() {
 # Containers whose services were removed from Compose. Keep this list so the
 # next deploy does not leave an orphan running.
 RETIRED_SERVICES=(
+  mcp-intervals mcp-searxng mcp-crawl4ai searxng crawl4ai
   skillclaw
   opencode-v2 opencode-docker-control
   hermes-justin hermes-annique hermes-webui-justin hermes-webui-annique
