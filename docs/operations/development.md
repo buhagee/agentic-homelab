@@ -30,10 +30,12 @@ private transcript or introducing another always-running agent.
 
 Both harnesses run as the same Linux UID. They can therefore read that user's
 files; separate login stores are an organisational boundary, not OS isolation.
-The account has no sudo, Docker, audio/video or administrative group membership.
-For privileged operations, have the agent prepare the command and run it in your
-own sudo-authorised terminal. Never provide the password through chat or the
-agent's terminal. Keep existing operator `~/projects` checkouts unchanged: some
+The account has no administrative group membership by default. Operators can
+explicitly install standing sudo access for native Codex
+using [Native Codex administration](codex-admin.md).
+For privileged operations beyond installed grants, have the agent prepare the
+command and run it in your own sudo-authorised terminal. Never provide the
+password through chat or the agent's terminal. Keep existing operator `~/projects` checkouts unchanged: some
 may be live deployment roots. Create worktrees only from independent development
 clones, never from the operator's production Git metadata.
 

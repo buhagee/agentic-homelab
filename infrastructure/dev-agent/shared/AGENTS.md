@@ -38,13 +38,17 @@ outside-review tools. Use project-local Playwright CLI/skills for headless brows
 work when required; this server has no graphical desktop.
 
 Edits, builds, tests and development networking within the authorised workspace
-are normal development work. For administrator operations, use `qacey-dev-ops`
-(including `qacey-dev-ops sudo -- <cmd>` authenticated via OpenChamber's private
-`openchamber_secret` card when enabled in `/etc/qacey-dev-ops/policy.json`) or
-prepare the exact command and purpose for the operator's own sudo terminal. Do
-not request passwords in plain-text chat, run agents as root, grant Docker or
-privileged device groups, or copy the operator's personal credentials. Keep
-tokens out of source, logs and handoffs.
+are normal development work. Use allowlisted `qacey-dev-ops` operations for host
+administration. Native Codex can also use explicitly installed standing
+sudoers grants with `sudo -n -- <absolute-command> <arguments>` and its native
+user approval workflow outside the sandbox. Request approval for each sudo
+command and do not save broad sudo allow rules. This host grant applies to all
+processes sharing the development account. Follow Qacey's
+`docs/operations/codex-admin.md`. If access is denied, prepare the exact command
+and purpose for the operator's administrative terminal. Keep the agent process
+under the development identity. Keep passwords out of chat, environment variables
+and tool input. Do not grant Docker or privileged device groups or copy personal
+credentials. Keep tokens out of source, logs and handoffs.
 
 For host diagnostics and ops, use `qacey-dev-ops list`, `qacey-dev-ops monitor`,
 `qacey-dev-ops storage`, and `qacey-dev-ops prune` as enabled by policy.

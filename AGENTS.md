@@ -14,8 +14,10 @@ isolated tests is not permission to deploy, restart services, or read credential
 
 ## Shared native development
 
-OpenChamber and OpenCode are the supported native runtimes. Codex is retired
-platform-wide. When migrating existing installations, preserve the development
+Codex remote control and direct SSH CLI, OpenChamber and OpenCode are supported
+native entry points. Native administration is documented in
+`docs/operations/codex-admin.md`.
+When migrating existing installations, preserve the development
 identity, project clones, terminal work, and private user configuration.
 Use the dedicated account and independent development clones. The operator's existing
 `~/projects` may contain live deployment checkouts: do not grant recursive write
@@ -25,15 +27,16 @@ projects root are allowed within the authorized task. Use repository source/sear
 directly when an OpenCode-specific index or plugin is unavailable.
 
 Privileged native-host changes use the operator's administrative terminal, the
-explicitly enrolled `qacey-dev-deploy` path, or `qacey-dev-ops` when enabled in
-`/etc/qacey-dev-ops/policy.json` (including `qacey-dev-ops sudo -- <cmd>` gated
-by the operator's password through OpenChamber's private `openchamber_secret`
-card). Automatic deployment must use its verified root-owned source, preserve
-stopped services and active coding work, and keep native failures separate from
-platform rollback. The coding account has no Docker group membership. Never
-request a password in plain-text chat or copy the operator's credential store.
-Setup and runtime tests use temporary state; they do not create host accounts
-or activate services.
+explicitly enrolled `qacey-dev-deploy` path, or allowlisted `qacey-dev-ops`
+operations. Native Codex administration uses explicitly enrolled standing
+sudoers grants and the client's approval workflow as documented in
+`docs/operations/codex-admin.md`. Run approved commands with `sudo -n` outside
+the Codex sandbox. If denied, give the operator the exact command and purpose.
+Keep the agent process under the development identity. Keep passwords out of
+chat, environment variables and tool input. Automatic deployment must use its
+verified root-owned source, preserve stopped services and active coding work,
+and keep native failures separate from platform rollback. Setup and runtime
+tests use temporary state; they do not create host accounts or activate services.
 
 ## Verification and operations
 
@@ -58,7 +61,8 @@ operational documentation.
 
 - Identify production deployment, service restart and destructive side effects.
   Setup/tests must remain isolated or require explicit operator activation.
-- Preserve account, authentication, network and secret boundaries. Reject root or
-  Docker grants, public backend bypasses and credentials in source or logs.
+- Preserve account, authentication, network and secret boundaries. Reject Docker grants,
+  public backend bypasses and credentials in source or logs. Standing sudo access
+  requires explicit operator installation through the Codex admin installer.
 - Preserve user configuration, credentials, data and stopped/disabled intent
   through upgrades and migrations. Require evidence for changed runtime interfaces.

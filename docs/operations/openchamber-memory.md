@@ -76,7 +76,7 @@ updates only after checking that no transaction is open.
 From a reviewed checkout, on the approved home server only (not Oracle):
 
 ```sh
-sudo install -d -o root -g root -m 0700 /var/lib/qacey-tmp
+sudo install -d -o root -g root -m 0711 /var/lib/qacey-tmp
 sudo install -d -o root -g root -m 1777 /var/lib/qacey-tmp/data
 sudo install -D -o root -g root -m 0644 \
   infrastructure/deploy/tmp.mount.d/60-qacey-disk.conf \
@@ -85,6 +85,12 @@ sudo systemctl daemon-reload
 sudo systemd-analyze verify tmp.mount
 systemctl cat tmp.mount
 ```
+
+The source parent needs mode 0711 so unprivileged sandbox launchers can traverse
+the canonical backing path. This permits traversal while keeping directory
+listing private. For an existing verified root-owned installation with the
+root-owned sticky data directory, repair only the parent with
+`sudo chmod 0711 /var/lib/qacey-tmp`. This requires no remount or scratch cleanup.
 
 Do not adopt a pre-existing source path unless its ownership, mode, contents
 and absence of symlinks are independently verified. Reboot in the approved

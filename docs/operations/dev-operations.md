@@ -5,6 +5,9 @@ is independent: it does not alter the installed Codex/OpenChamber units, shared
 sync, gateway or automatic updater. No service is started by the installer.
 Both harnesses use the same dedicated Linux identity and local CLI.
 
+For native Codex administration with explicitly enrolled standing Linux sudo access, follow
+[Native Codex administration](codex-admin.md).
+
 ## 1. Read-only diagnostics and narrowly authorized operations
 
 The broker has a local Unix socket, mode 0600, and checks the connecting UID

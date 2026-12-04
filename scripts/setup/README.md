@@ -141,3 +141,12 @@ For a fresh setup, run in this order:
 - Scripts check prerequisites before running
 - Most scripts require `.env` to be configured
 - Scripts log to stdout (pipe to file if needed)
+
+## Native Codex administration
+
+`configure-codex-admin.py` previews native user approval settings and applies them
+with `--apply` under the development account. `install-codex-admin.py` previews
+the opt-in standing sudo grant from an administrator terminal, installs it with
+`--apply`, and revokes it with `--revoke --apply`. Follow the
+[native administration runbook](../../docs/operations/codex-admin.md) for host
+verification, account-wide authority, sandbox repair, and revocation.
