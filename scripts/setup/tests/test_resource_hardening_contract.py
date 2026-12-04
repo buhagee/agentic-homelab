@@ -30,9 +30,7 @@ class ResourceHardeningContractTests(unittest.TestCase):
             "traefik",
             "crowdsec",
             "mcp-paperless",
-            "mcp-crawl4ai",
             "mcp-academic-papers",
-            "mcp-intervals",
         ):
             self.assertIn("healthcheck:", service_block(self.text, name), name)
 

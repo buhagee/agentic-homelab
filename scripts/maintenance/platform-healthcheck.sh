@@ -19,12 +19,12 @@ for arg in "$@"; do
 done
 
 EXPECTED=(
-  adguard cloudflared crawl4ai crowdsec
+  adguard cloudflared crowdsec
   homeassistant
   immich-machine-learning immich-postgres immich-redis immich-server
-  mcp-academic-papers mcp-crawl4ai mcp-intervals mcp-searxng
+  mcp-academic-papers
   ollama
-  paperless paperless-postgres paperless-redis scrutiny searxng
+  paperless paperless-postgres paperless-redis scrutiny
   traefik vaultwarden wireguard-home
 )
 OPTIONAL=(mcp-paperless)
