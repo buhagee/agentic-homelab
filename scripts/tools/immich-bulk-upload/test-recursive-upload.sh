@@ -59,12 +59,7 @@ echo -e "${BLUE}Running DRY RUN test...${NC}"
 echo -e "${YELLOW}Watch to see if it scans ALL folders or stops partway through${NC}"
 echo ""
 
-if ! prepare_immich_go_credentials; then
-    echo -e "${RED}Installed immich-go does not advertise secure API-key environment support${NC}"
-    exit 1
-fi
-
-immich-go upload from-folder \
+run_immich_upload \
   --server="$IMMICH_SERVER_URL" \
   --recursive=true \
   --dry-run \

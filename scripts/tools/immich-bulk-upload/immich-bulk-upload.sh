@@ -58,10 +58,6 @@ check_immich_go() {
         exit 1
     fi
     log_info "Found immich-go: $(immich-go version 2>&1 || echo 'unknown')"
-    if ! prepare_immich_go_credentials; then
-        log_error "Refusing to pass an Immich API key through process arguments"
-        exit 1
-    fi
 }
 
 is_mounted() {
@@ -199,7 +195,7 @@ main() {
     
     # Build command
     local cmd=(
-        immich-go upload from-folder
+        run_immich_upload
         --server="$IMMICH_SERVER_URL"
         --recursive=true
         --folder-as-album="${FOLDER_AS_ALBUM:-FOLDER}"

@@ -18,9 +18,7 @@ Reliable batch upload script for uploading large media collections from external
 
 ## Prerequisites
 
-1. **immich-go** installed and in PATH. The installed version must advertise
-   `IMMICH_API_KEY` or `IMMICH_GO_API_KEY` environment support in
-   `immich-go upload from-folder --help`; the scripts fail closed otherwise.
+1. **immich-go** installed and in PATH. The installed version must support the upload configuration file (`--config`).
    ```bash
    # Download from releases
    wget https://github.com/simulot/immich-go/releases/latest/download/immich-go_Linux_x86_64.tar.gz
@@ -415,7 +413,7 @@ immich-go upload from-folder \
 1. **API Key Security**
    - Never commit `immich-bulk-upload.env` to git
    - It's already in `.gitignore`
-   - Export keys through the advertised immich-go environment contract; never add them to CLI flags
+   - Use the uploader wrapper to supply keys through its private temporary config; never add them to CLI flags
    - Rotate API keys periodically
 
 2. **Localhost vs Remote URL**

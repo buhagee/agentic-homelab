@@ -41,10 +41,10 @@ class ProcessSecretContractTests(unittest.TestCase):
         self.assertNotIn('--api-key="$IMMICH_API_KEY"', upload)
         self.assertNotIn('--admin-api-key="$IMMICH_ADMIN_API_KEY"', upload)
         self.assertNotIn('--api-key="$IMMICH_API_KEY"', recursive)
-        self.assertIn("immich-go upload from-folder --help", credentials)
-        self.assertIn("export IMMICH_API_KEY", credentials)
-        self.assertIn("export IMMICH_ADMIN_API_KEY", credentials)
-        self.assertIn("return 1", credentials)
+        self.assertIn("run_immich_upload", upload)
+        self.assertIn("run_immich_upload", recursive)
+        self.assertIn('immich-go upload from-folder --config="$config"', credentials)
+        self.assertIn("umask 077", credentials)
 
     def test_face_plugin_key_enters_python_argv_only(self) -> None:
         script = (REPO_ROOT / "scripts/tools/immich-face-to-album/immich-face-to-album.sh").read_text(encoding="utf-8")
