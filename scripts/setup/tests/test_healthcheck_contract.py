@@ -16,8 +16,9 @@ INSTALLER = REPO_ROOT / "scripts" / "maintenance" / "install-healthcheck.sh"
 
 def arrays():
     text = SCRIPT.read_text(encoding="utf-8")
-    expected = re.search(r"EXPECTED=\((.*?)\)", text, re.S).group(1).split()
-    optional = re.search(r"OPTIONAL=\((.*?)\)", text, re.S).group(1).split()
+    declared = re.search(r"DECLARED_SERVICES=\((.*?)\)", text, re.S).group(1).split()
+    optional = ["mcp-paperless"]
+    expected = [name for name in declared if name not in optional]
     return expected, optional
 
 
@@ -40,7 +41,7 @@ def stopped_optional_output():
     return "\n".join(lines) + "\n"
 
 
-def run_with_fake_docker(output, fail=False, oracle=False, gate_only=False):
+def run_with_fake_docker(output, fail=False, oracle=False, gate_only=False, expected=None):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         docker = tmp_path / "docker"
@@ -59,8 +60,16 @@ def run_with_fake_docker(output, fail=False, oracle=False, gate_only=False):
             "FAKE_DOCKER_OUTPUT": str(output_file),
             "FAKE_DOCKER_FAIL": "1" if fail else "",
         }
+        args = ["--gate-only" if gate_only else "--dry-run"]
+        if oracle:
+            args.append("--oracle")
+        else:
+            expected = arrays()[0] if expected is None else expected
+            args.append("--deployment-snapshot")
+            for name in expected:
+                args.extend(("--expected-service", name))
         return subprocess.run(
-            ["bash", str(SCRIPT), "--gate-only" if gate_only else "--dry-run", *(["--oracle"] if oracle else [])],
+            ["bash", str(SCRIPT), *args],
             capture_output=True,
             text=True,
             env=env,
@@ -113,6 +122,17 @@ class HealthcheckContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("MISSING: vaultwarden", result.stdout)
 
+    def test_deployment_snapshot_preserves_authorized_stops(self):
+        result = run_with_fake_docker("traefik\tUp (healthy)\n", gate_only=True,
+                                      expected=["traefik"])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("vaultwarden", result.stdout)
+
+    def test_monitor_defers_for_root_owned_hold(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("qacey_deployment_is_held", text)
+        self.assertIn("Healthcheck deferred: authorized deployment hold is active", text)
+
     def test_timer_records_independent_observations_and_releases_deploy_lock_before_mail(self):
         # Exercise the real shell control flow against a disposable checkout.
         # Bypass only the root identity check; substitute paths and fake commands.
@@ -124,6 +144,15 @@ class HealthcheckContractTests(unittest.TestCase):
             lib.mkdir()
             (lib / "platform-env.sh").write_text("load_platform_env() { return 0; }\n")
             (lib / "alert.sh").touch()
+            control = root / "control"
+            control.mkdir(mode=0o755)
+            desired = control / "desired-services"
+            desired.write_text("\n".join(arrays()[0]) + "\n")
+            deploy_control = (REPO_ROOT / "scripts/lib/deploy-control.sh").read_text()
+            deploy_control = deploy_control.replace("/etc/qacey-deploy", str(control))
+            deploy_control = deploy_control.replace('[[ "$uid" != 0 ]]',
+                                                    f'[[ "$uid" != {os.getuid()} ]]')
+            (lib / "deploy-control.sh").write_text(deploy_control)
             lock = root / "deploy.lock"
             lock.touch()
             calls = root / "calls"

@@ -7,6 +7,16 @@ STATE_DIR="${HOME}/.local/state/qacey-deploy"
 
 cd "$PLATFORM_DIR"
 
+# A root-owned hold prevents even fetch-time reconciliation from reaching the
+# deployment path. Invalid control state fails closed.
+# shellcheck source=scripts/lib/deploy-control.sh
+source scripts/lib/deploy-control.sh
+qacey_validate_deploy_control
+if qacey_deployment_is_held; then
+  echo "Reconciliation deferred: authorized deployment hold is active"
+  exit 0
+fi
+
 git fetch --quiet origin main
 TIP="$(git rev-parse origin/main)"
 

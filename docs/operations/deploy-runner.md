@@ -58,8 +58,13 @@ This installs:
 
 - `/usr/local/sbin/homeserver-deploy` (root-owned, allowlist only)
 - `/etc/sudoers.d/qacey-deploy`
+- `/etc/qacey-deploy/desired-services` (root-owned lifecycle allowlist)
 - `/var/log/qacey-deploy.log` (owned by `buhagiar`)
 - `/var/lock/qacey-deploy.lock`
+
+On first installation, the desired-service allowlist is initialized from the
+currently running `qacey-platform` Compose services. Reinstalling the dispatcher
+validates but never overwrites that lifecycle state.
 
 Sudoers entries:
 
@@ -125,9 +130,11 @@ The deploy script:
    images. The preflight accepts PostgreSQL (`.sql.gz`) or Paperless SQLite
    (`.sqlite3.gz`) dumps newer than two hours.
 5. Builds changed local images.
-6. Refreshes the Docker controller approval snapshot.
-7. Pulls and updates the stack with `--wait`.
-8. Runs the platform healthcheck.
+6. Snapshots the running Compose services and intersects them with the root-owned
+   desired-service allowlist and the target revision's declared services.
+7. Pulls and updates only that intersection with `--no-deps --wait`; stopped,
+   unapproved, profile-gated, and newly introduced services are not activated.
+8. Runs the platform healthcheck against the same deployment snapshot.
 9. Records platform success, then invokes the optional native development
    updater if installed. Its failures alert separately and do not trigger
    platform rollback. See [managed native updates](development.md#managed-updates-through-qacey).
@@ -140,6 +147,37 @@ images are still tag-pinned; a real deploy may pull a moved tag.
 Stateless failures roll back to the previous commit. Stateful failures leave
 the containers in place, write a failed-SHA marker, and alert; restore the
 database manually from `/mnt/hdd1/qacey/db-backups` if needed.
+
+## Lifecycle controls
+
+Before enabling automation from a revision that introduces these controls, rerun
+`sudo bash scripts/deploy/install-deploy-dispatcher.sh` from that revision. The
+installer snapshots the currently running services once; automation fails closed
+until the root-owned desired-state file exists.
+
+Only root can change automated service intent. To authorize and explicitly start
+a service, add its exact Compose service name to
+`/etc/qacey-deploy/desired-services`, then start that service from the operator
+terminal. Removing a name authorizes it to remain stopped; stop it separately
+after saving the file. A routine deployment never treats an allowlist edit alone
+as permission to start a currently stopped service.
+
+For incident containment or maintenance, create the deployment hold before
+stopping services:
+
+```sh
+sudo flock /var/lock/qacey-deploy.lock \
+  install -o root -g root -m 0644 /dev/null /etc/qacey-deploy/hold
+```
+
+The dispatcher, ten-minute reconciler, and home health monitor all recognize the
+hold. Reconciliation stops before fetching or mutating Compose, and health
+monitoring reports an authorized deferral instead of an unexpected outage. When
+maintenance is complete, remove the hold from the administrative terminal:
+
+```sh
+sudo rm -f /etc/qacey-deploy/hold
+```
 
 ## Reconciliation timer
 

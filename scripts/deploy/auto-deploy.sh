@@ -39,6 +39,14 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
     echo "another deploy is running; skipping"
     exit 0
   fi
+
+  # shellcheck source=scripts/lib/deploy-control.sh
+  source scripts/lib/deploy-control.sh
+  qacey_validate_deploy_control || exit 1
+  if qacey_deployment_is_held; then
+    echo "Deployment deferred: authorized hold is active at $QACEY_DEPLOY_HOLD_FILE"
+    exit 0
+  fi
 fi
 
 RECOVERING=0
@@ -142,6 +150,63 @@ compose() {
     --project-name qacey-platform "$@"
 }
 
+DESIRED_SERVICES=()
+RUNNING_SERVICES=()
+DEPLOY_SERVICES=()
+
+snapshot_running_services() {
+  local output service
+  local -A seen=()
+
+  if ! output="$(docker ps \
+    --filter label=com.docker.compose.project=qacey-platform \
+    --filter status=running \
+    --format '{{.Label "com.docker.compose.service"}}')"; then
+    echo "ERROR: cannot snapshot running qacey-platform services" >&2
+    return 1
+  fi
+
+  RUNNING_SERVICES=()
+  while IFS= read -r service; do
+    [[ -n "$service" ]] || continue
+    if [[ ! "$service" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      echo "ERROR: invalid Compose service label in running-state snapshot" >&2
+      return 1
+    fi
+    if [[ -z "${seen[$service]+x}" ]]; then
+      RUNNING_SERVICES+=("$service")
+      seen["$service"]=1
+    fi
+  done <<< "$output"
+}
+
+select_deploy_services() {
+  local declared_output service
+  local -A desired=() declared=()
+
+  if ! declared_output="$(compose --profile '*' config --services)"; then
+    echo "ERROR: cannot enumerate services in the target Compose configuration" >&2
+    return 1
+  fi
+  while IFS= read -r service; do
+    [[ -n "$service" ]] && declared["$service"]=1
+  done <<< "$declared_output"
+  for service in "${DESIRED_SERVICES[@]}"; do
+    desired["$service"]=1
+  done
+
+  DEPLOY_SERVICES=()
+  for service in "${RUNNING_SERVICES[@]}"; do
+    if [[ -z "${desired[$service]+x}" ]]; then
+      echo "Preserving unauthorized service without restarting it: $service"
+    elif [[ -z "${declared[$service]+x}" ]]; then
+      echo "Preserving removed service for explicit retirement: $service"
+    else
+      DEPLOY_SERVICES+=("$service")
+    fi
+  done
+}
+
 refresh_native_development() {
   local helper=/usr/local/sbin/qacey-dev-deploy output rc=1
   # A separate, explicit bootstrap installs this root-owned boundary. Never run
@@ -215,15 +280,26 @@ build_images() {
 }
 
 deploy_stack() {
+  local service
+  local health_args=(--gate-only --deployment-snapshot)
   # shellcheck source=scripts/lib/platform-env.sh
   source scripts/lib/platform-env.sh
   # shellcheck source=scripts/lib/render-config.sh
   source scripts/lib/render-config.sh
   load_platform_env "$PWD" || return 1
   render_traefik_dynamic "$PWD" || return 1
-  compose pull --ignore-buildable \
-    && compose up -d --wait --wait-timeout 300 \
-    && bash scripts/maintenance/platform-healthcheck.sh --gate-only \
+  select_deploy_services || return 1
+  for service in "${DEPLOY_SERVICES[@]}"; do
+    health_args+=(--expected-service "$service")
+  done
+  if [[ ${#DEPLOY_SERVICES[@]} -gt 0 ]]; then
+    compose pull --ignore-buildable "${DEPLOY_SERVICES[@]}" \
+      && compose up -d --no-deps --wait --wait-timeout 300 "${DEPLOY_SERVICES[@]}" \
+      || return 1
+  else
+    echo "No running authorized services to restart; Compose activation skipped."
+  fi
+  bash scripts/maintenance/platform-healthcheck.sh "${health_args[@]}" \
     && retire_containers
 }
 
@@ -244,6 +320,15 @@ fi
 
 echo ""
 echo "=== Qacey deploy started: $(date '+%Y-%m-%dT%H:%M:%S%z') target=$SHA previous=$PREVIOUS stateful=$STATEFUL ==="
+
+if ! qacey_load_desired_services DESIRED_SERVICES; then
+  die "deployment desired-state admission failed"
+fi
+if qacey_deployment_is_held; then
+  echo "Deployment deferred: authorized hold became active before lifecycle mutation"
+  exit 0
+fi
+snapshot_running_services || die "running service snapshot failed"
 
 sudo -n systemctl start qacey-db-backup.service || die "database dump service failed"
 verify_fresh_dumps

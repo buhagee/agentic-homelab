@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DISPATCHER = REPO_ROOT / "scripts" / "deploy" / "homeserver-deploy"
+INSTALLER = REPO_ROOT / "scripts" / "deploy" / "install-deploy-dispatcher.sh"
 
 
 class DispatcherTests(unittest.TestCase):
@@ -57,6 +58,13 @@ class DispatcherTests(unittest.TestCase):
         result, calls = self.run_dispatcher("agentic-homelab", sha)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("__PLATFORM_DIR__/scripts/deploy/auto-deploy.sh", calls)
+
+    def test_installer_bootstraps_root_owned_desired_state_once(self):
+        text = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn('CONTROL_DIR="/etc/qacey-deploy"', text)
+        self.assertIn("com.docker.compose.project=qacey-platform", text)
+        self.assertIn('[[ ! -e "$DESIRED_SERVICES_FILE"', text)
+        self.assertIn('install -o root -g root -m 0644 "$desired_tmp"', text)
 
 
 if __name__ == "__main__":

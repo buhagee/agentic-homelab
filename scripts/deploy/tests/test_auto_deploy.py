@@ -165,6 +165,14 @@ class AutoDeployDryRunTests(unittest.TestCase):
         self.assertIn("-newermt '-2 hours'", text)
         self.assertNotIn("-newermt '-15 minutes'", text)
 
+    def test_compose_activation_is_scoped_to_preserved_lifecycle_state(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("snapshot_running_services", text)
+        self.assertIn("qacey_load_desired_services DESIRED_SERVICES", text)
+        self.assertIn("compose up -d --no-deps --wait", text)
+        self.assertIn('"${DEPLOY_SERVICES[@]}"', text)
+        self.assertNotIn("compose up -d --wait --wait-timeout 300 \\", text)
+
 
 if __name__ == "__main__":
     unittest.main()
