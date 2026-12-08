@@ -144,12 +144,19 @@ exit "$NATIVE_RESULT"
         self.git("reset", "--hard", self.base)
         return target
 
-    def run_deploy(self, target):
+    def run_deploy(self, target, *, umask=-1):
         return subprocess.run(["bash", str(self.repo / "scripts/deploy/auto-deploy.sh"), target],
-                              env=self.env, capture_output=True, text=True, timeout=20)
+                              env=self.env, capture_output=True, text=True, timeout=20, umask=umask)
 
     def events(self):
         return self.calls.read_text() if self.calls.exists() else ""
+
+    def test_missing_deployment_lock_is_private(self):
+        lock = Path(self.env["QACEY_DEPLOY_LOCK"])
+        self.assertFalse(lock.exists())
+        result = self.run_deploy(self.base, umask=0o022)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
 
     def test_native_failure_does_not_rollback_successful_platform(self):
         target = self.new_target()

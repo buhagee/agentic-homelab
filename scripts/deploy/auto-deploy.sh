@@ -34,7 +34,11 @@ LAST_GOOD_FILE="$STATE_DIR/last-good"
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
   exec >> "$LOG_FILE" 2>&1
-  exec 9>"$LOCK_FILE"
+  # Manual dispatch can run before tmpfiles has created the lock.
+  saved_umask="$(umask)"
+  umask 077
+  exec 9>>"$LOCK_FILE"
+  umask "$saved_umask"
   if ! flock -n 9; then
     echo "another deploy is running; skipping"
     exit 0
