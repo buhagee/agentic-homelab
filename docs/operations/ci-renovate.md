@@ -106,18 +106,12 @@ branch-protection bypass actor; it must still satisfy approvals and checks.
 - Stateful packages: labelled `stateful`. `patch` and `minor` automerge.
   Major updates are labelled `major` and stay manual. This includes Immich,
   Paperless, PostgreSQL, pgvector, Redis, Vaultwarden, Home Assistant,
-  CrowdSec, AdGuard, WireGuard and Ollama.
+  CrowdSec, AdGuard and WireGuard.
 - Major updates: manual, labelled `major`.
 - Security alerts are enabled and follow the same rules.
 
 The `opencode-smoke` required check validates native development packaging.
-Renovate tracks annotated values in `versions.env`, including the native
-gateway's Docker images, and tracks OpenChamber and OpenCode in
-`infrastructure/dev-agent/release.json`. The post-upgrade command refreshes
-the exact upstream archives' hashes and OpenChamber's lock data, never
-privileged Python or systemd units. Native patch/minor PRs are eligible for
-automerge **only for explicitly reviewed activity-compatible pairs**; minor
-updates soak two days, and major versions are manual.
+Renovate tracks Docker images annotated in `versions.env`. The archived OpenCode and OpenChamber release pins can be updated manually if the runtimes are reintroduced.
 
 On each PR the required native smoke check installs the reviewed base pair,
 creates a disposable saved conversation, stops the previous runtime cleanly,
@@ -136,8 +130,8 @@ update confirm the watchdog's arming and fresh gateway baseline.
 
 ## Automerge path
 
-1. Renovate opens a patch or minor PR touching only `versions.env` (or touching only `infrastructure/dev-agent/release.json` and `infrastructure/dev-agent/runtime/openchamber/package*.json`).
-2. It adds the `stateless`, `stateful`, or `native-runtime` label.
+1. Renovate opens a patch or minor PR touching only `versions.env`.
+2. It adds the `stateless` or `stateful` label.
 3. CI runs the required checks.
 4. GitHub auto-merge merges when every check is green.
 

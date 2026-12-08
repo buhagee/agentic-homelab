@@ -40,7 +40,6 @@ DECLARED_SERVICES=(
   homeassistant
   immich-machine-learning immich-postgres immich-redis immich-server
   mcp-academic-papers
-  ollama
   paperless paperless-postgres paperless-redis scrutiny
   traefik vaultwarden wireguard-home
   mcp-paperless

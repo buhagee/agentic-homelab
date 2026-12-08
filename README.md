@@ -43,7 +43,7 @@ start time.
 | MCP tools | Academic papers, Paperless |
 | Media and documents | Immich, Paperless-ngx |
 | Personal | Vaultwarden, Home Assistant, AdGuard Home |
-| Data | PostgreSQL, Redis, Ollama |
+| Data | PostgreSQL, Redis |
 
 ## Quick start
 

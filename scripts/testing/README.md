@@ -17,7 +17,6 @@ Comprehensive platform smoke test.
   - Traefik: dashboard
   - CrowdSec: LAPI health
   - AdGuard: web UI
-  - Ollama: local embedding model API (`/api/tags`, loopback port 11434)
 
 **Usage:**
 ```bash

@@ -26,7 +26,6 @@ STATEFUL = {
     "crowdsecurity/crowdsec",
     "adguard/adguardhome",
     "lscr.io/linuxserver/wireguard",
-    "ollama/ollama",
 }
 
 
@@ -134,21 +133,11 @@ class RenovatePolicyTests(unittest.TestCase):
         )
         self.assertIn('"context": "opencode-smoke"', ruleset)
 
-    def test_retired_openchamber_is_not_tracked(self):
-        self.assertFalse(any(m.get("depNameTemplate") == "@openchamber/web"
-                             for m in self.config["customManagers"]))
+    def test_retired_native_runtimes_are_not_tracked(self):
+        managers = {m.get("depNameTemplate") for m in self.config["customManagers"]}
+        self.assertTrue(managers.isdisjoint({"@openchamber/web", "anomalyco/opencode"}))
 
-    def test_both_native_managers_prepare_only_reviewable_data(self):
-        managers = {m.get("depNameTemplate"): m for m in self.config["customManagers"]}
-        self.assertEqual(managers["anomalyco/opencode"]["datasourceTemplate"], "github-releases")
-        for name in ("anomalyco/opencode",):
-            task = next(r["postUpgradeTasks"] for r in self.config["packageRules"]
-                        if name in r.get("matchPackageNames", []) and "postUpgradeTasks" in r)
-            self.assertIn("infrastructure/dev-agent/release.json", task["fileFilters"])
-            self.assertNotIn("infrastructure/dev-agent/**", task["fileFilters"])
-            self.assertNotIn("infrastructure/dev-agent/deployment_probe.py", task["fileFilters"])
-        workflow = (REPO_ROOT / ".github/workflows/renovate.yml").read_text()
-        self.assertIn("(?:--opencode )?", workflow)
+    def test_native_smoke_checks_the_base_revision(self):
         ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("--previous-assets", ci)
         self.assertIn("github.event.pull_request.base.sha", ci)

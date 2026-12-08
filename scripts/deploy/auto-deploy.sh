@@ -95,7 +95,7 @@ if grep -qx 'docker-compose.platform.yml' <<< "$CHANGED"; then
 fi
 if grep -qx 'versions.env' <<< "$CHANGED"; then
   VERSION_DIFF="$(git diff -U0 "$PREVIOUS" "$SHA" -- versions.env || true)"
-  if grep -Eq '^[+-](IMMICH_VERSION|IMMICH_POSTGRES_VERSION|PAPERLESS_VERSION|POSTGRES_VERSION|REDIS_VERSION|VAULTWARDEN_VERSION|HOMEASSISTANT_VERSION|CROWDSEC_VERSION|ADGUARD_VERSION|WIREGUARD_VERSION|OLLAMA_VERSION)=' <<< "$VERSION_DIFF"; then
+  if grep -Eq '^[+-](IMMICH_VERSION|IMMICH_POSTGRES_VERSION|PAPERLESS_VERSION|POSTGRES_VERSION|REDIS_VERSION|VAULTWARDEN_VERSION|HOMEASSISTANT_VERSION|CROWDSEC_VERSION|ADGUARD_VERSION|WIREGUARD_VERSION)=' <<< "$VERSION_DIFF"; then
     STATEFUL=1
   fi
 fi
@@ -244,6 +244,7 @@ refresh_native_development() {
 # Containers whose services were removed from Compose. Keep this list so the
 # next deploy does not leave an orphan running.
 RETIRED_SERVICES=(
+  ollama
   mcp-intervals mcp-searxng mcp-crawl4ai searxng crawl4ai
   skillclaw
   opencode-v2 opencode-docker-control

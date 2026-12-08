@@ -41,19 +41,6 @@ check() {
   FAIL=$((FAIL+1))
 }
 
-check_contains() {
-  local name="$1" url="$2" pattern="$3"
-  local body
-  body=$(curl -sf --max-time 15 "${url}" 2>/dev/null || echo "")
-  if echo "${body}" | grep -q "${pattern}"; then
-    echo -e "  ${GREEN}✅${NC} ${name}"
-    PASS=$((PASS+1))
-  else
-    echo -e "  ${RED}❌${NC} ${name} — pattern '${pattern}' not found"
-    FAIL=$((FAIL+1))
-  fi
-}
-
 echo ""
 echo -e "${BLUE}── Phase 1: Infrastructure ──────────────────────────────────────${NC}"
 check "Traefik cloudflared port"     "http://localhost:8080/"             "404"
@@ -62,7 +49,7 @@ echo ""
 echo -e "${BLUE}── Phase 2: Services (U-02) ─────────────────────────────────────${NC}"
 
 # Container running checks
-for svc in immich-server immich-postgres immich-redis vaultwarden ollama; do
+for svc in immich-server immich-postgres immich-redis vaultwarden; do
   STATE=$(docker inspect --format='{{.State.Status}}' "${svc}" 2>/dev/null || echo "missing")
   if [[ "${STATE}" == "running" ]]; then
     echo -e "  ${GREEN}✅${NC} U-02: ${svc} running"
@@ -73,9 +60,6 @@ for svc in immich-server immich-postgres immich-redis vaultwarden ollama; do
   fi
 done
 
-check_contains "Ollama embedding model API" \
-  "http://127.0.0.1:11434/api/tags" \
-  "nomic-embed-text"
 # HTTP health checks — hit Traefik directly via local port to avoid DNS round-trip
 # through Oracle. Uses the cloudflared entrypoint (:8080) with Host header.
 for url_label in \
