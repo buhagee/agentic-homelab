@@ -60,7 +60,9 @@ This installs:
 - `/etc/sudoers.d/qacey-deploy`
 - `/etc/qacey-deploy/desired-services` (root-owned lifecycle allowlist)
 - `/var/log/qacey-deploy.log` (owned by `buhagiar`)
-- `/var/lock/qacey-deploy.lock`
+- `/etc/tmpfiles.d/qacey-deploy-lock.conf` creates `/run/lock/qacey-deploy.lock`
+  at boot, owned by `buhagiar:buhagiar` with mode `0600`. The dispatcher
+  installer applies the same rule in place to the live lock.
 
 On first installation, the desired-service allowlist is initialized from the
 currently running `qacey-platform` Compose services. Reinstalling the dispatcher

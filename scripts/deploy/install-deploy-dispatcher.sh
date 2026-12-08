@@ -13,7 +13,7 @@ SOURCE="${SCRIPT_DIR}/homeserver-deploy"
 TARGET="/usr/local/sbin/homeserver-deploy"
 SUDOERS="/etc/sudoers.d/qacey-deploy"
 LOG_FILE="/var/log/qacey-deploy.log"
-LOCK_FILE="/var/lock/qacey-deploy.lock"
+LOCK_RULE="/etc/tmpfiles.d/qacey-deploy-lock.conf"
 CONTROL_DIR="/etc/qacey-deploy"
 DESIRED_SERVICES_FILE="${CONTROL_DIR}/desired-services"
 
@@ -75,12 +75,14 @@ EOF
 chmod 0440 "$SUDOERS"
 visudo -cf "$SUDOERS"
 
-touch "$LOG_FILE" "$LOCK_FILE"
-chown buhagiar:buhagiar "$LOG_FILE" "$LOCK_FILE"
+install -o root -g root -m 0644 "${PLATFORM_DIR}/infrastructure/deploy/qacey-deploy-lock.conf" "$LOCK_RULE"
+systemd-tmpfiles --create "$LOCK_RULE"
+
+touch "$LOG_FILE"
+chown buhagiar:buhagiar "$LOG_FILE"
 chmod 0640 "$LOG_FILE"
-chmod 0600 "$LOCK_FILE"
 
 echo "Installed ${TARGET}"
 echo "Installed ${SUDOERS}"
 echo "Prepared or validated ${DESIRED_SERVICES_FILE} (existing state preserved)"
-echo "Prepared ${LOG_FILE} and ${LOCK_FILE}"
+echo "Prepared ${LOG_FILE} and deployment lock via ${LOCK_RULE}"
