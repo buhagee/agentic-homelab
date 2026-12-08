@@ -21,20 +21,6 @@
         "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[^ ]+) packageName=(?<packageName>[^ ]+)(?: versioning=(?<versioning>[a-z-]+))?(?: extractVersion=(?<extractVersion>[^ ]+))?\\n[A-Z0-9_]+=(?<currentValue>[^\\n]+)"
       ],
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}docker{{/if}}"
-    },
-    {
-      "customType": "regex",
-      "description": "Track the reviewed OpenCode release pin in release.json",
-      "managerFilePatterns": [
-        "/^infrastructure/dev-agent/release\\.json$/"
-      ],
-      "matchStrings": [
-        "\"opencode\": \\{\\s*\"version\": \"(?<currentValue>[^\"]+)\""
-      ],
-      "depNameTemplate": "anomalyco/opencode",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v?(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$",
-      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -95,8 +81,7 @@
         "ghcr.io/home-assistant/home-assistant",
         "crowdsecurity/crowdsec",
         "adguard/adguardhome",
-        "lscr.io/linuxserver/wireguard",
-        "ollama/ollama"
+        "lscr.io/linuxserver/wireguard"
       ],
       "automerge": true,
       "addLabels": [
@@ -122,8 +107,7 @@
         "ghcr.io/home-assistant/home-assistant",
         "crowdsecurity/crowdsec",
         "adguard/adguardhome",
-        "lscr.io/linuxserver/wireguard",
-        "ollama/ollama"
+        "lscr.io/linuxserver/wireguard"
       ],
       "minimumReleaseAge": "2 days",
       "automerge": true,
@@ -134,58 +118,6 @@
     {
       "matchDatasources": [
         "docker"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "addLabels": [
-        "major"
-      ]
-    },
-    {
-      "matchDatasources": [
-        "github-releases"
-      ],
-      "matchPackageNames": [
-        "anomalyco/opencode"
-      ],
-      "automerge": true,
-      "addLabels": [
-        "native-runtime"
-      ],
-      "postUpgradeTasks": {
-        "commands": [
-          "python3 scripts/maintenance/refresh-openchamber-release.py --opencode {{{newVersion}}}"
-        ],
-        "fileFilters": [
-          "infrastructure/dev-agent/release.json"
-        ],
-        "executionMode": "update"
-      }
-    },
-    {
-      "matchDatasources": [
-        "github-releases"
-      ],
-      "matchPackageNames": [
-        "anomalyco/opencode"
-      ],
-      "matchUpdateTypes": [
-        "minor"
-      ],
-      "minimumReleaseAge": "2 days",
-      "automerge": true,
-      "addLabels": [
-        "native-runtime"
-      ]
-    },
-    {
-      "matchDatasources": [
-        "github-releases"
-      ],
-      "matchPackageNames": [
-        "anomalyco/opencode"
       ],
       "matchUpdateTypes": [
         "major"

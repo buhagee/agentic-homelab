@@ -20,35 +20,6 @@
 
 services:
 
-  ollama:
-    image: ollama/ollama:${OLLAMA_VERSION}
-    container_name: ollama
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "127.0.0.1:11434:11434"
-      - "${HOME_SERVER_IP}:11434:11434"
-    volumes:
-      - ollama-models:/root/.ollama
-    networks:
-      - ollama-data
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
-    deploy:
-      resources:
-        limits:
-          memory: 8g
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
   traefik:
     image: traefik:${TRAEFIK_VERSION}
     container_name: traefik
@@ -702,9 +673,6 @@ networks:
   qacey-internal:
     name: qacey-internal
     external: true
-  ollama-data:
-    name: qacey-ollama-data
-    internal: true
   immich-data:
     name: qacey-immich-data
     internal: true
@@ -713,8 +681,5 @@ networks:
     internal: true
 
 volumes:
-  ollama-models:
-    name: qacey-platform_ollama-data
-    external: true
   scrutiny-influxdb:
   # U-16: Immich Power Tools data volume

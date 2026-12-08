@@ -117,6 +117,10 @@ sudo tail -100 /var/log/qacey-deploy.log
 
 ## Deploy behavior
 
+When retiring Ollama, remove its exact line from the host’s root-owned
+`/etc/qacey-deploy/desired-services` before deploying the retirement. The
+health monitor treats any desired service absent from Compose as an error.
+
 The deploy script:
 
 1. Refuses a dirty tracked working tree. Untracked `.env` and `secrets/.env`

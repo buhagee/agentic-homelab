@@ -1,6 +1,6 @@
 # Codex and OpenChamber on the home server
 
-**Home-server retirement.** OpenChamber, its web login, and the password-based broker sudo route were retired in December 2026. Native Codex runs independently. The provisioning and recovery procedures below document the former installation.
+**Home-server retirement.** OpenChamber, its web login, and the password-based broker sudo route were retired in December 2026. OpenCode is also retired on the home server. Native Codex runs independently. The provisioning and recovery procedures below document the former installation.
 
 
 Use the dedicated development account for both harnesses. OpenChamber provides
@@ -67,7 +67,7 @@ clones, never from the operator's production Git metadata.
 
 Reviewed runtime pins are Codex `0.172.0`, OpenCode `2.4.2`, OpenChamber `2.8.1`,
 OAuth2 Proxy `v7.15.6` and Caddy `2.11.9-alpine`. Native download hashes and npm
-lock inputs live in `infrastructure/dev-agent` and are updated by Renovate (`scripts/maintenance/refresh-openchamber-release.py`) or `scripts/maintenance/update-native-runtime.py` (patch/minor automerge also requires an explicitly reviewed activity-compatible pair and the previous-to-candidate saved-session transition in `opencode-smoke`). Gateway image pins come from `versions.env`. Required upstream native install scripts are allowed. The known
+lock inputs live in `infrastructure/dev-agent`. The archived runtime manifest can be refreshed manually with `scripts/maintenance/update-native-runtime.py`. Gateway image pins come from `versions.env`. Required upstream native install scripts are allowed. The known
 npm `allowScripts` review warning is distinct from a failed native build:
 version checks and an actual PTY spawn/input/resize/exit must still pass.
 

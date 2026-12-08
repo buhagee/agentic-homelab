@@ -22,9 +22,6 @@ class ResourceHardeningContractTests(unittest.TestCase):
     def setUp(self):
         self.text = COMPOSE.read_text(encoding="utf-8")
 
-    def test_ollama_has_a_memory_limit(self):
-        self.assertIn("memory: 8g", service_block(self.text, "ollama"))
-
     def test_core_services_have_healthchecks(self):
         for name in (
             "traefik",
@@ -36,7 +33,6 @@ class ResourceHardeningContractTests(unittest.TestCase):
 
     def test_application_and_data_services_drop_new_privileges(self):
         for name in (
-            "ollama",
             "cloudflared",
             "paperless",
             "paperless-postgres",
