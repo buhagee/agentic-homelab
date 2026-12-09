@@ -1,0 +1,16 @@
+[Unit]
+Description=Connect authenticated Kiro ingress to the loopback dashboard
+Requires=kiro-ingress.socket
+After=kiro-ingress.socket
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:5476
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost

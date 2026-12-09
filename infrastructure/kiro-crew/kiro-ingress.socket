@@ -1,0 +1,12 @@
+[Unit]
+Description=Private socket between the Kiro Access verifier and Crew
+
+[Socket]
+ListenStream=/run/kiro-ingress/gateway.sock
+SocketMode=0660
+SocketGroup=kiro-crew
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

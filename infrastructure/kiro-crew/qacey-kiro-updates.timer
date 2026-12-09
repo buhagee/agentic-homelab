@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconcile Kiro release pins with protected main
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

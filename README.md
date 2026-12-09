@@ -61,6 +61,8 @@ from `secrets/.env` at start time; rendered files are gitignored.
 
 The [Codex foundation](docs/operations/codex.md) describes the dedicated development account. See [development operations](docs/operations/dev-operations.md) for the allowlisted host tools.
 
+[Kiro Crew](docs/operations/kiro-crew.md) runs the startup development workspace under its own account and email-gated hostname.
+
 ## Security posture
 
 - No credentials in git. Secret values live in `secrets/.env` on the host.

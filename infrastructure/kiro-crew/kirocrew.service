@@ -1,0 +1,39 @@
+[Unit]
+Description=Startup Kiro Crew gateway
+Documentation=https://kiro.dev/docs/crew/running-24-7/
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=kiro-crew
+Group=kiro-crew
+WorkingDirectory=/var/lib/kiro-crew
+Environment=HOME=/var/lib/kiro-crew
+Environment=PATH=/var/lib/kiro-crew/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=KIROCREW_BIND=127.0.0.1
+Environment=KIROCREW_TELEMETRY=0
+Environment=DO_NOT_TRACK=1
+Environment=XDG_RUNTIME_DIR=/run/kirocrew
+RuntimeDirectory=kirocrew
+RuntimeDirectoryMode=0700
+ExecStart=/var/lib/kiro-crew/.kiro/crew-venv/bin/python -I /var/lib/kiro-crew/.local/bin/kirocrew gateway --no-open --no-crons --no-tunnel --approval interactive --port 5476
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/kiro-crew
+InaccessiblePaths=-/mnt -/media -/opt/qacey -/srv -/run/docker.sock -/run/containerd -/run/qacey-dev-ops -/var/lib/docker -/var/lib/containerd -/var/lib/qacey-tmp
+PrivateTmp=yes
+ProtectProc=invisible
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10
+MemoryMax=16G
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
