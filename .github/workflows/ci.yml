@@ -44,6 +44,10 @@ jobs:
             --profile '*' \
             --env-file versions.env --env-file .env.ci \
             --project-name qacey-platform config --quiet
+      - name: Check update ownership and pins for every Compose stack and native unit
+        run: python3 scripts/testing/check-service-updates.py
+      - name: Smoke test the pinned Kiro verifier and access policy
+        run: python3 scripts/testing/check-kiro-ingress.py
       - name: Validate the separate native development gateway
         run: python3 scripts/testing/check-dev-web.py --docker
 
@@ -158,6 +162,8 @@ jobs:
           else
             python3 scripts/testing/check-dev-runtime.py
           fi
+      - name: Verify the signed Kiro release and idle-gate compatibility
+        run: bash scripts/testing/check-kiro-release.sh
       - name: Verify OpenChamber stop and bounded failure restarts in systemd
         if: runner.environment == 'github-hosted'
         shell: bash

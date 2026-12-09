@@ -1,0 +1,78 @@
+{
+  "docker-compose.oracle.yml": {
+    "deploy": "scripts/deploy/oracle-deploy.sh"
+  },
+  "docker-compose.platform.yml": {
+    "deploy": "scripts/deploy/auto-deploy.sh"
+  },
+  "infrastructure/backup/qacey-backup-verify.service": {
+    "deploy": "scripts/maintenance/verify-backup.sh",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/backup/qacey-backup.service": {
+    "deploy": "scripts/maintenance/backup.sh",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/backup/qacey-db-backup.service": {
+    "deploy": "scripts/maintenance/db-backup.sh",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/codex/qacey-codex.service.in": {
+    "deploy": "infrastructure/codex/release.json",
+    "reason": "Operator-pinned native Codex runtime and checksum."
+  },
+  "infrastructure/deploy/qacey-deploy-reconcile.service": {
+    "deploy": "scripts/deploy/reconcile.sh",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/dev-agent/qacey-codex-tmux.service.in": {
+    "deploy": "infrastructure/dev-agent/qacey-codex-tmux.service.in",
+    "reason": "Executable supplied by the operating system."
+  },
+  "infrastructure/dev-agent/qacey-dev-proxy.service.in": {
+    "deploy": "infrastructure/dev-agent/qacey-dev-proxy.service.in",
+    "reason": "Executable supplied by the operating system."
+  },
+  "infrastructure/dev-agent/qacey-dev-watchdog.service": {
+    "deploy": "infrastructure/dev-agent/deployment.py",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/dev-agent/qacey-openchamber.service.in": {
+    "deploy": "infrastructure/dev-agent/deployment.py",
+    "reason": "Retired native gateway. Kept for migration."
+  },
+  "infrastructure/dev-agent/web/compose.yml": {
+    "deploy": "scripts/setup/install-dev-web.py"
+  },
+  "infrastructure/dev-ops/qacey-dev-ops@.service": {
+    "deploy": "infrastructure/dev-ops/broker.py",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/health/qacey-healthcheck.service": {
+    "deploy": "scripts/maintenance/platform-healthcheck.sh",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/health/qacey-oracle-healthcheck.service": {
+    "deploy": "scripts/maintenance/platform-healthcheck.sh",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/kiro-crew/compose.yaml": {
+    "deploy": "infrastructure/kiro-crew/publish.py"
+  },
+  "infrastructure/kiro-crew/kiro-ingress.service": {
+    "deploy": "infrastructure/kiro-crew/kiro-ingress.service",
+    "reason": "Executable supplied by the operating system."
+  },
+  "infrastructure/kiro-crew/kirocrew.service": {
+    "deploy": "infrastructure/kiro-crew/publish.py",
+    "release": "KIRO_CREW_VERSION"
+  },
+  "infrastructure/kiro-crew/qacey-kiro-updates.service": {
+    "deploy": "infrastructure/kiro-crew/publish.py",
+    "reason": "Runs platform code delivered from this repository."
+  },
+  "infrastructure/renovate/qacey-renovate.service": {
+    "deploy": "scripts/maintenance/trigger-renovate.sh",
+    "reason": "Runs platform code delivered from this repository."
+  }
+}

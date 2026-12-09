@@ -273,3 +273,7 @@ Oracle's existing Compose SMTP configuration and independent host-local state.
 Its lock coordinates with the updated Oracle deployment script; stop the timer
 for manual edge maintenance. The home updater does not install or enable the
 Oracle timer. Do not rerun the Oracle stack deployment solely to install it.
+
+## Adding services
+
+Put each external release in `versions.env` with a Renovate annotation and match the package in `renovate.json`. Reference that pin in Compose. Main platform services use the existing desired-services enrollment described above. For a separate stack or native unit, add its deployment entry point to `infrastructure/service-updates.json` and document one-time enrollment, stopped-service behavior and health verification. Native third-party runtimes declare their release pin. For platform code and OS-provided executables, record how the executable is delivered. The required Compose check discovers tracked stacks and systemd service files, checks each image's package against its pin, and rejects missing deployment ownership. Kiro's isolated gateway and verifier are a worked example in `docs/operations/kiro-crew.md`.

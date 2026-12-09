@@ -2,7 +2,7 @@ name: qacey-kiro-ingress
 
 services:
   verifier:
-    image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    image: envoyproxy/envoy:${KIRO_ENVOY_VERSION:?set the reviewed Envoy pin}
     entrypoint:
       - /bin/sh
       - -ec
@@ -46,11 +46,11 @@ services:
                           name: dashboard
                           virtual_hosts:
                             - name: crew
-                              domains: ["kiro.qacey.com.au"]
+                              domains: ["${KIRO_HOSTNAME:?set the public Crew hostname}"]
                               request_headers_to_add:
                                 - header: {key: x-forwarded-proto, value: https}
                                   append_action: OVERWRITE_IF_EXISTS_OR_ADD
-                                - header: {key: x-forwarded-host, value: kiro.qacey.com.au}
+                                - header: {key: x-forwarded-host, value: ${KIRO_HOSTNAME:?set the public Crew hostname}}
                                   append_action: OVERWRITE_IF_EXISTS_OR_ADD
                               response_headers_to_add:
                                 - header: {key: cache-control, value: "private, no-store"}
@@ -123,7 +123,7 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: qacey-proxy
-      traefik.http.routers.kiro-crew.rule: "Host(`kiro.qacey.com.au`)"
+      traefik.http.routers.kiro-crew.rule: "Host(`${KIRO_HOSTNAME:?set the public Crew hostname}`)"
       traefik.http.routers.kiro-crew.entrypoints: websecure
       traefik.http.routers.kiro-crew.tls: "true"
       traefik.http.routers.kiro-crew.observability.accesslogs: "false"
