@@ -1,0 +1,135 @@
+name: qacey-kiro-ingress
+
+services:
+  verifier:
+    image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        printf '%s' "$$KIRO_ENVOY_CONFIG" > /tmp/kiro-envoy.yaml
+        unset KIRO_ENVOY_CONFIG
+        exec /usr/local/bin/envoy -c /tmp/kiro-envoy.yaml "$$@"
+      - envoy
+    command: ["--concurrency", "1", "--log-level", "warning"]
+    user: "65532:65532"
+    group_add: ["${KIRO_SOCKET_GID:?set the kiro-crew group id}"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    networks: [qacey-proxy]
+    volumes:
+      - type: bind
+        source: /run/kiro-ingress
+        target: /run/kiro-ingress
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      KIRO_ENVOY_CONFIG: |
+        static_resources:
+          listeners:
+            - name: ingress
+              address: {socket_address: {address: 0.0.0.0, port_value: 8080}}
+              filter_chains:
+                - filters:
+                    - name: envoy.filters.network.http_connection_manager
+                      typed_config:
+                        "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                        stat_prefix: crew
+                        use_remote_address: true
+                        upgrade_configs: [{upgrade_type: websocket}]
+                        route_config:
+                          name: dashboard
+                          virtual_hosts:
+                            - name: crew
+                              domains: ["kiro.qacey.com.au"]
+                              request_headers_to_add:
+                                - header: {key: x-forwarded-proto, value: https}
+                                  append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                                - header: {key: x-forwarded-host, value: kiro.qacey.com.au}
+                                  append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                              response_headers_to_add:
+                                - header: {key: cache-control, value: "private, no-store"}
+                                  append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                              routes:
+                                - match: {prefix: "/"}
+                                  route: {cluster: crew, timeout: 0s}
+                        http_filters:
+                          - name: envoy.filters.http.jwt_authn
+                            typed_config:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                              providers:
+                                access:
+                                  issuer: https://${KIRO_ACCESS_TEAM:?set the Cloudflare team hostname}
+                                  audiences: ["${KIRO_ACCESS_AUD:?set the Kiro Access application audience}"]
+                                  require_expiration: true
+                                  from_headers: [{name: cf-access-jwt-assertion}]
+                                  payload_in_metadata: identity
+                                  remote_jwks:
+                                    http_uri:
+                                      uri: https://${KIRO_ACCESS_TEAM}/cdn-cgi/access/certs
+                                      cluster: access_keys
+                                      timeout: 5s
+                                    cache_duration: 300s
+                              rules:
+                                - match: {prefix: "/"}
+                                  requires: {provider_name: access}
+                          - name: envoy.filters.http.rbac
+                            typed_config:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                              rules:
+                                action: ALLOW
+                                policies:
+                                  startup_user:
+                                    permissions: [{any: true}]
+                                    principals:
+                                      - sourced_metadata:
+                                          metadata_source: DYNAMIC
+                                          metadata_matcher:
+                                            filter: envoy.filters.http.jwt_authn
+                                            path: [{key: identity}, {key: email}]
+                                            value: {string_match: {exact: "${KIRO_ALLOWED_EMAIL:?set the exact allowed email}"}}
+                          - name: envoy.filters.http.router
+                            typed_config: {"@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
+          clusters:
+            - name: crew
+              type: STATIC
+              connect_timeout: 3s
+              load_assignment:
+                cluster_name: crew
+                endpoints:
+                  - lb_endpoints: [{endpoint: {address: {pipe: {path: /run/kiro-ingress/gateway.sock}}}}]
+            - name: access_keys
+              type: LOGICAL_DNS
+              dns_lookup_family: V4_ONLY
+              connect_timeout: 5s
+              load_assignment:
+                cluster_name: access_keys
+                endpoints:
+                  - lb_endpoints: [{endpoint: {address: {socket_address: {address: "${KIRO_ACCESS_TEAM}", port_value: 443}}}}]
+              transport_socket:
+                name: envoy.transport_sockets.tls
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+                  sni: "${KIRO_ACCESS_TEAM}"
+                  auto_sni_san_validation: true
+                  common_tls_context:
+                    validation_context:
+                      trusted_ca: {filename: /etc/ssl/certs/ca-certificates.crt}
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: qacey-proxy
+      traefik.http.routers.kiro-crew.rule: "Host(`kiro.qacey.com.au`)"
+      traefik.http.routers.kiro-crew.entrypoints: websecure
+      traefik.http.routers.kiro-crew.tls: "true"
+      traefik.http.routers.kiro-crew.observability.accesslogs: "false"
+      traefik.http.routers.kiro-crew.service: kiro-crew
+      traefik.http.services.kiro-crew.loadbalancer.server.port: "8080"
+
+networks:
+  qacey-proxy:
+    external: true
