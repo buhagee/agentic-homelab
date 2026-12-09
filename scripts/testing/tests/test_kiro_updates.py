@@ -2,7 +2,7 @@ import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,6 +20,11 @@ coverage = load(ROOT / "scripts/testing/check-service-updates.py")
 
 
 class Updates(unittest.TestCase):
+    def setUp(self):
+        installer = patch.object(native, "can_install", return_value=True)
+        installer.start()
+        self.addCleanup(installer.stop)
+
     def test_pins_are_data(self):
         for bad in ("", "x", "0.1.0\nPIN=0.1.0", "0.1.0; false", "latest"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -55,6 +60,18 @@ class Updates(unittest.TestCase):
             native.prepare()
             self.assertEqual([c.args[0] for c in install.call_args_list], ["1.2.3", "1.2.2"])
             self.assertEqual(native.state()["failed"], "1.2.3")
+
+    def test_watcher_only_signals_after_admission_is_fenced(self):
+        for gate_status in (0, 75, 78):
+            with self.subTest(gate_status=gate_status), patch.object(
+                native.os, "getppid", side_effect=[123, 123 if gate_status == 0 else 0]
+            ), patch.object(native.time, "sleep"), patch.object(
+                native, "desired", return_value="1.2.3"
+            ), patch.object(native, "state", return_value={"good": "1.2.2"}), patch.object(
+                native.subprocess, "run", return_value=Mock(returncode=gate_status)
+            ), patch.object(native.signal, "pidfd_send_signal") as signal:
+                native.watch(123, 4)
+                self.assertEqual(signal.call_count, int(gate_status == 0))
 
     def test_future_image_cannot_borrow_an_unrelated_pin(self):
         pins = {"PIN": ("docker", "example/tool")}

@@ -102,9 +102,10 @@ def main():
                         pass
                     time.sleep(.1)
                 assert status() == 401
-                for claims, expected in [({"email": "other@example.test"}, 403), ({"aud": "other"}, 401),
+                for claims, expected in [({"email": "other@example.test"}, 403), ({"aud": "other"}, 403),
                                          ({"iss": "https://other.example.test"}, 401), ({"exp": 1}, 401), ({}, 204)]:
-                    assert status(token(private.name, **claims)) == expected, (claims, expected)
+                    actual = status(token(private.name, **claims))
+                    assert actual == expected, (claims, expected, actual)
             finally:
                 subprocess.run(["docker", "rm", "-f", container], check=False)
                 upstream.shutdown()

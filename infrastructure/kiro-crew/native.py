@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -50,10 +51,18 @@ def save(record):
     stage.replace(STATE)
 
 
+INSTALL_PATH = f"{HOME}/.kiro/crew-python/cpython-3.12.13-linux-x86_64-gnu/bin:/usr/bin:/bin"
+
+
+def can_install():
+    # The vendor bootstrap selects pipx whenever present, which would target a different venv.
+    return shutil.which("pipx", path=INSTALL_PATH) is None
+
+
 def install(target):
-    # Use the already enrolled interpreter. The unit checks its actual AppArmor label on every start.
-    interpreter = HOME / ".kiro/crew-python/cpython-3.12.13-linux-x86_64-gnu/bin"
-    env = {**os.environ, "PATH": f"{interpreter}:/usr/bin:/bin"}
+    env = {**os.environ, "PATH": INSTALL_PATH}
+    if not can_install():
+        raise RuntimeError("this deployment requires the reviewed venv installer path")
     subprocess.run(["/bin/sh", LIB / "cli.sh", "--system-python", "--version", version(target)],
                    check=True, env=env)
     if installed() != target:
@@ -70,7 +79,7 @@ def prepare():
         save({"good": previous, "failed": record["trial"]})
         return
     target = desired()
-    if previous and target and target != record.get("failed") and installed() != target:
+    if previous and target and target != record.get("failed") and installed() != target and can_install():
         save({"good": previous, "trial": target})
         install(target)
 
@@ -104,6 +113,9 @@ def watch(parent, gateway):
             target = desired()
             record = state()
             if not target or not record.get("good") or target in (record["good"], record.get("failed")):
+                continue
+            if not can_install():
+                print("Crew update deferred: installer would select pipx", flush=True)
                 continue
             gate = [PYTHON, "-I", LIB / "idle.py"]
             if subprocess.run(gate, timeout=40).returncode:
