@@ -1,0 +1,2 @@
+// qacey-maintenance-reboot.timer handles required reboots at 02:00 Sydney time.
+Unattended-Upgrade::Automatic-Reboot "false";

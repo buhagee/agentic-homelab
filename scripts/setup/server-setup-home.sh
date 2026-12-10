@@ -10,7 +10,7 @@
 #
 # What this script does:
 #   1. Install required packages (wireguard-tools, etc.)
-#   2. Unattended-upgrades: enable auto-reboot at 03:00
+#   2. Schedule required reboots at 02:00 Sydney time
 #   3. fail2ban: tune to 3 retries, 1h incremental ban
 #   4. sysctl network hardening
 #   5. UFW: add WireGuard rule (UDP 51820, LAN-only), restrict go2rtc
@@ -75,23 +75,15 @@ apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools
 success "Packages installed."
 
-# ── 2. Unattended-upgrades: auto-reboot ──────────────────────────────────────
-info "2/6 Configuring unattended-upgrades auto-reboot..."
-
-UNATTENDED_CONF="/etc/apt/apt.conf.d/50unattended-upgrades"
-if [[ -f "$UNATTENDED_CONF" ]]; then
-  if grep -q '//Unattended-Upgrade::Automatic-Reboot ' "$UNATTENDED_CONF"; then
-    sed -i 's|//Unattended-Upgrade::Automatic-Reboot .*|Unattended-Upgrade::Automatic-Reboot "true";|' "$UNATTENDED_CONF"
-  elif ! grep -q '^Unattended-Upgrade::Automatic-Reboot ' "$UNATTENDED_CONF"; then
-    echo 'Unattended-Upgrade::Automatic-Reboot "true";' >> "$UNATTENDED_CONF"
-  fi
-  if grep -q '//Unattended-Upgrade::Automatic-Reboot-Time' "$UNATTENDED_CONF"; then
-    sed -i 's|//Unattended-Upgrade::Automatic-Reboot-Time.*|Unattended-Upgrade::Automatic-Reboot-Time "03:00";|' "$UNATTENDED_CONF"
-  elif ! grep -q '^Unattended-Upgrade::Automatic-Reboot-Time' "$UNATTENDED_CONF"; then
-    echo 'Unattended-Upgrade::Automatic-Reboot-Time "03:00";' >> "$UNATTENDED_CONF"
-  fi
-  systemctl restart unattended-upgrades
-  success "Auto-reboot at 03:00 enabled."
+# ── 2. Package-update reboot window ──────────────────────────────────────────
+info "2/8 Configuring the 02:00 Sydney reboot window..."
+if [[ -f /etc/apt/apt.conf.d/50unattended-upgrades ]]; then
+  maintenance_dir="${PLATFORM_DIR}/infrastructure/maintenance"
+  install -m 0644 "${maintenance_dir}"/qacey-maintenance-reboot.{service,timer} /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now qacey-maintenance-reboot.timer
+  install -m 0644 "${maintenance_dir}/90qacey-reboot" /etc/apt/apt.conf.d/
+  success "Required reboots scheduled for 02:00 Australia/Sydney."
 else
   warn "50unattended-upgrades not found — skipping auto-reboot config."
 fi
