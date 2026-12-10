@@ -10,8 +10,6 @@ COMPOSE = REPO_ROOT / "docker-compose.platform.yml"
 
 MANAGED_VARIABLES = (
     "TRAEFIK_VERSION",
-    "KIRO_CREW_VERSION",
-    "KIRO_ENVOY_VERSION",
     "CLOUDFLARED_VERSION",
     "WIREGUARD_VERSION",
     "ADGUARD_VERSION",
@@ -95,7 +93,7 @@ class VersionPolicyTests(unittest.TestCase):
         matches = list(re.finditer(pattern, self.versions))
         self.assertEqual(len(matches), self.versions.count("# renovate:"))
         by_pin = {match["depName"]: match for match in matches}
-        for pin in ("KIRO_ENVOY_VERSION", "REDIS_VERSION", "POSTGRES_VERSION"):
+        for pin in ("REDIS_VERSION", "POSTGRES_VERSION"):
             self.assertNotIn("@", by_pin[pin]["currentValue"])
             self.assertRegex(by_pin[pin]["currentDigest"], r"^sha256:[a-f0-9]{64}$")
         packages = {match.group("packageName") for match in matches}

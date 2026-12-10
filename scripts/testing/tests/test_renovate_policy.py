@@ -12,7 +12,6 @@ STATELESS = {
     "ghcr.io/analogj/scrutiny",
     "quay.io/oauth2-proxy/oauth2-proxy",
     "caddy",
-    "envoyproxy/envoy",
 }
 STATEFUL = {
     "ghcr.io/immich-app/immich-server",
