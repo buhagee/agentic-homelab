@@ -13,7 +13,7 @@ Nightly backup runs at **03:00 Sydney time**:
 
 - Selected service state under `/mnt/ssd/qacey`, including Vaultwarden,
   Paperless, Traefik certificates, CrowdSec, AdGuard, WireGuard, and Home Assistant.
-- The newest Immich PostgreSQL dump plus the Paperless SQLite backup.
+- The newest Immich and Paperless logical database backups from their configured engines.
 - Platform `.env`, `secrets/.env`, `docker-compose.platform.yml`, and
   `versions.env`.
 - The isolated secret directory `/srv/agentic-homelab-secrets`.
@@ -82,19 +82,16 @@ gunzip -c /mnt/hdd1/qacey/db-backups/immich_YYYY-MM-DD.sql.gz \
 
 A production restore needs the owning application stopped or a maintenance window.
 
-## Paperless is SQLite
+## Paperless database
 
-Paperless currently runs on
-`/mnt/ssd/qacey/paperless/data/db.sqlite3`. The `paperless-postgres` service is
-empty and unused because the compose uses unsupported `PAPERLESS_DATABASE_*`
-names. `db-backup.sh` takes a SQLite-safe backup with the Python backup API.
+The release settings in `versions.env` select the Paperless database engine and PostgreSQL bind mount. SQLite releases back up `paperless/data/db.sqlite3`. PostgreSQL releases write `paperless_*.sql.gz` from the active `paperless-postgres` database. Offsite selection and the deployment freshness check require the format for the selected engine.
 
-Do not switch Paperless to Postgres without a data migration plan.
+The PostgreSQL 19 image mounts a separate host directory at `/var/lib/postgresql`. For a SQLite cutover, freeze writes, export and import with the same Paperless version, preserve document timestamps and handle API tokens separately. Verify IDs, metadata and all files before enabling traffic. Keep the original SQLite data and media together for rollback.
 
 ## Restore Immich and Paperless
 
 Immich restores the newest PostgreSQL dump into a throwaway container.
-Paperless decompresses the newest SQLite backup into a temporary directory.
+Paperless restores its PostgreSQL dump into an isolated container, or checks the SQLite backup for a SQLite release.
 Neither drill mounts production data or stops production services.
 
 ```sh
@@ -103,9 +100,7 @@ sudo bash scripts/maintenance/restore-drill-paperless.sh
 ```
 
 The Immich drill runs a table/count query and samples the HDD2 media mirror
-under `upload/`, `library/`, `thumbs/`, or `encoded-video/`. The Paperless
-drill runs `PRAGMA integrity_check`, counts documents, and checks the HDD2
-media mirror. The throwaway container or temporary directory is removed on
+under `upload/`, `library/`, `thumbs/`, or `encoded-video/`. The Paperless drill counts restored documents. The SQLite drill also checks database integrity and samples the media mirror. The throwaway container or temporary directory is removed on
 exit.
 
 ## Restore media

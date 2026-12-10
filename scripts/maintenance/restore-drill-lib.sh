@@ -35,7 +35,11 @@ restore_drill_start_postgres() {
   local user="$2"
   local database="$3"
 
-  DRILL_PORT="$(restore_drill_free_port)"
+  local -a network_args=(--network none)
+  if [[ "${4:-}" != isolated ]]; then
+    DRILL_PORT="$(restore_drill_free_port)"
+    network_args=(-p "127.0.0.1:${DRILL_PORT}:5432")
+  fi
   DRILL_CONTAINER="qacey-restore-drill-${user}-$$"
 
   docker run -d --rm \
@@ -43,7 +47,7 @@ restore_drill_start_postgres() {
     -e POSTGRES_HOST_AUTH_METHOD=trust \
     -e "POSTGRES_USER=${user}" \
     -e "POSTGRES_DB=${database}" \
-    -p "127.0.0.1:${DRILL_PORT}:5432" \
+    "${network_args[@]}" \
     "${image}" >/dev/null
 
   local attempt
