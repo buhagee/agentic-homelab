@@ -56,21 +56,6 @@
     "deploy": "scripts/maintenance/platform-healthcheck.sh",
     "reason": "Runs platform code delivered from this repository."
   },
-  "infrastructure/kiro-crew/compose.yaml": {
-    "deploy": "infrastructure/kiro-crew/publish.py"
-  },
-  "infrastructure/kiro-crew/kiro-ingress.service": {
-    "deploy": "infrastructure/kiro-crew/kiro-ingress.service",
-    "reason": "Executable supplied by the operating system."
-  },
-  "infrastructure/kiro-crew/kirocrew.service": {
-    "deploy": "infrastructure/kiro-crew/publish.py",
-    "release": "KIRO_CREW_VERSION"
-  },
-  "infrastructure/kiro-crew/qacey-kiro-updates.service": {
-    "deploy": "infrastructure/kiro-crew/publish.py",
-    "reason": "Runs platform code delivered from this repository."
-  },
   "infrastructure/renovate/qacey-renovate.service": {
     "deploy": "scripts/maintenance/trigger-renovate.sh",
     "reason": "Runs platform code delivered from this repository."
