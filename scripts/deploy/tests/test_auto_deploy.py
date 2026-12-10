@@ -161,7 +161,7 @@ class AutoDeployDryRunTests(unittest.TestCase):
 
     def test_fresh_dump_gate_accepts_sqlite_and_two_hours(self):
         text = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn('*.sqlite3.gz', text)
+        self.assertIn("paperless_dump_suffix", text)
         self.assertIn("-newermt '-2 hours'", text)
         self.assertNotIn("-newermt '-15 minutes'", text)
 

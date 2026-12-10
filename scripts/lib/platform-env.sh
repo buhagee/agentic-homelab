@@ -34,3 +34,14 @@ set_platform_compose_env_args() {
     COMPOSE_ENV_ARGS+=(--env-file "${platform_dir}/secrets/.env")
   fi
 }
+
+# Older baselines used SQLite without setting PAPERLESS_DBENGINE.
+paperless_dump_suffix() {
+  local engine
+  engine="$(awk -F= '$1 == "PAPERLESS_DBENGINE" {print $2}' "${1:?platform directory required}/versions.env")" || return 1
+  case "${engine:-sqlite}" in
+    sqlite) echo sqlite3.gz ;;
+    postgresql) echo sql.gz ;;
+    *) echo "Unsupported Paperless database engine: $engine" >&2; return 1 ;;
+  esac
+}

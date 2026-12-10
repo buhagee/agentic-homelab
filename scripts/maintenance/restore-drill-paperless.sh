@@ -1,19 +1,37 @@
 #!/usr/bin/env bash
-# Restore the newest Paperless SQLite dump into a temporary directory.
+# Restore the newest dump from the configured Paperless backend.
 # Production Paperless and its data are not touched.
 set -euo pipefail
 
 PLATFORM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BACKUP_DIR="/mnt/hdd1/qacey/db-backups"
-TMP_DIR="$(mktemp -d /tmp/qacey-paperless-restore.XXXXXX)"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/var/tmp}/qacey-paperless-restore.XXXXXX")"
 
+DRILL_CONTAINER=""
 cleanup() {
+  restore_drill_cleanup
   rm -rf "${TMP_DIR}"
 }
+source "${PLATFORM_DIR}/scripts/lib/platform-env.sh"
+source "${PLATFORM_DIR}/scripts/maintenance/restore-drill-lib.sh"
 trap cleanup EXIT
 
 [[ "${EUID}" -eq 0 ]] || { echo "Run as root (sudo)" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+
+suffix="$(paperless_dump_suffix "$PLATFORM_DIR")"
+if [[ "$suffix" == sql.gz ]]; then
+  POSTGRES_VERSION="$(awk -F= '$1 == "POSTGRES_VERSION" {print $2}' "${PLATFORM_DIR}/versions.env")"
+  [[ "$POSTGRES_VERSION" =~ ^[0-9][a-zA-Z0-9._-]*@sha256:[a-f0-9]{64}$ ]] || { echo "Invalid PostgreSQL image pin" >&2; exit 1; }
+  DUMP="$(restore_drill_latest_dump paperless)" || true
+  [[ -n "$DUMP" ]] || { echo "No Paperless PostgreSQL backup found" >&2; exit 1; }
+  restore_drill_start_postgres "postgres:${POSTGRES_VERSION:?}" paperless paperless isolated
+  restore_drill_ensure_database paperless paperless
+  restore_drill_restore_dump "$DUMP" paperless paperless
+  count="$(restore_drill_query paperless paperless 'SELECT count(*) FROM documents_document')"
+  echo "Paperless PostgreSQL documents restored: $count"
+  exit 0
+fi
 
 DUMP="$({
   find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'paperless_*.sqlite3.gz' \

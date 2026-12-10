@@ -7,6 +7,7 @@
 # Manual run: sudo bash scripts/maintenance/db-backup.sh
 # =============================================================================
 set -euo pipefail
+umask 077
 
 PLATFORM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BACKUP_DIR="/mnt/hdd1/qacey/db-backups"
@@ -92,11 +93,16 @@ PY
 echo "Backing up Immich database..."
 dump_postgres immich-postgres immich immich "$BACKUP_DIR/immich_$DATE.sql.gz"
 
-# Paperless currently runs on SQLite. The Postgres service is empty and unused.
-echo "Backing up Paperless SQLite database..."
-dump_sqlite "/mnt/ssd/qacey/paperless/data/db.sqlite3" \
-  "$BACKUP_DIR/paperless_$DATE.sqlite3.gz"
-
+paperless_suffix="$(paperless_dump_suffix "$PLATFORM_DIR")"
+if [[ "$paperless_suffix" == sql.gz ]]; then
+  echo "Backing up Paperless PostgreSQL database..."
+  docker exec paperless-postgres psql -X -U paperless -d paperless -v ON_ERROR_STOP=1 \
+    -Atc 'SELECT 1 FROM documents_document LIMIT 1' >/dev/null
+  dump_postgres paperless-postgres paperless paperless "$BACKUP_DIR/paperless_$DATE.sql.gz"
+else
+  echo "Backing up Paperless SQLite database..."
+  dump_sqlite "/mnt/ssd/qacey/paperless/data/db.sqlite3" "$BACKUP_DIR/paperless_$DATE.sqlite3.gz"
+fi
 
 echo "Cleaning up old backups (keeping last 7 days)..."
 find "$BACKUP_DIR" -type f \( -name "*.sql.gz" -o -name "*.sqlite3.gz" \) -mtime +7 -delete
