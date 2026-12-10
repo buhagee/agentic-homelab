@@ -29,9 +29,9 @@ class BackupAlertContractTests(unittest.TestCase):
         self.assertIn("Wants=qacey-db-backup.service", text)
         self.assertNotIn("Requires=qacey-db-backup.service", text)
 
-    def test_timer_is_16_utc_and_persistent(self):
+    def test_timer_is_03_sydney_and_persistent(self):
         text = TIMER.read_text(encoding="utf-8")
-        self.assertIn("OnCalendar=*-*-* 16:00:00", text)
+        self.assertIn("OnCalendar=*-*-* 03:00:00 Australia/Sydney", text)
         self.assertIn("Persistent=true", text)
 
     def test_stale_dump_check_is_present(self):
