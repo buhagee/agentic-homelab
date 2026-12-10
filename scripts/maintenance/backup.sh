@@ -5,8 +5,7 @@
 # Phase 1 (always): rsync local mirror SSD+HDD1 → HDD2
 # Phase 2 (optional): restic → Backblaze B2 (only if all B2 vars present)
 #
-# Run as root via systemd timer (qacey-backup.timer) at 16:00 UTC
-# (02:00 AEST / 03:00 AEDT).
+# Run as root via systemd timer (qacey-backup.timer) at 03:00 Sydney time.
 # Manual run: sudo bash scripts/maintenance/backup.sh
 # Dry run:    sudo bash scripts/maintenance/backup.sh --dry-run
 # Verify B2:  sudo bash scripts/maintenance/backup.sh --verify-offsite

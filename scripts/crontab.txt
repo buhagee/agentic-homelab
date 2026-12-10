@@ -33,7 +33,7 @@
 # SYSTEMD JOBS (managed separately — documented here for visibility)
 # =============================================================================
 #
-#   qacey-backup.timer — nightly at 02:00 AEST (16:00 UTC)
+#   qacey-backup.timer — nightly at 03:00 Sydney time
 #     1. qacey-db-backup.service  → backs up Immich and Paperless databases
 #     2. qacey-backup.service     → rsync SSD+HDD1 → HDD2, then restic → B2
 #     Install:  sudo bash scripts/maintenance/install-backup.sh

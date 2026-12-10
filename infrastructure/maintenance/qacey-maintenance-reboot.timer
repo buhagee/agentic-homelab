@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a required reboot at 02:00 Sydney time
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Australia/Sydney
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

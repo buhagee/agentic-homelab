@@ -71,6 +71,10 @@
     "deploy": "infrastructure/kiro-crew/publish.py",
     "reason": "Runs platform code delivered from this repository."
   },
+  "infrastructure/maintenance/qacey-maintenance-reboot.service": {
+    "deploy": "scripts/setup/server-setup-home.sh",
+    "reason": "The host systemd package supplies systemctl. Home-server setup installs the unit."
+  },
   "infrastructure/renovate/qacey-renovate.service": {
     "deploy": "scripts/maintenance/trigger-renovate.sh",
     "reason": "Runs platform code delivered from this repository."
