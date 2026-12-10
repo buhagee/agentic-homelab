@@ -141,17 +141,25 @@ append_latest_db_backups() {
   local latest_path
   local stale=()
   local max_age_minutes=$((MAX_DUMP_AGE_HOURS * 60))
+  local suffix paperless_suffix
+  paperless_suffix="$(paperless_dump_suffix "$PLATFORM_DIR")" || return 1
   local prefixes=(immich paperless)
 
   for prefix in "${prefixes[@]}"; do
+    suffix=sql.gz
+    if [[ "$prefix" == paperless ]]; then suffix="$paperless_suffix"; fi
     latest_path="$({ find "$backup_dir" -maxdepth 1 -type f \
-      \( -name "${prefix}_*.sql.gz" -o -name "${prefix}_*.sqlite3.gz" \) \
+      -name "${prefix}_*.${suffix}" \
       -size +100c -mmin "-${max_age_minutes}" -printf '%T@ %p\n' 2>/dev/null || true; } \
       | sort -nr | head -n 1 | cut -d' ' -f2-)"
 
     if [[ -n "$latest_path" ]]; then
       RESTIC_PATHS+=("$latest_path")
     else
+      if [[ "$prefix" == paperless && "$suffix" == sql.gz ]]; then
+        fail "Qacey backup failed" "A fresh Paperless PostgreSQL dump is required for the offsite backup."
+        return 1
+      fi
       stale+=("$prefix")
       echo "Warning: no database dump newer than ${MAX_DUMP_AGE_HOURS}h for ${prefix} in $backup_dir"
     fi

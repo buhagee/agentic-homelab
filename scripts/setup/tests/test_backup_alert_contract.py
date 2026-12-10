@@ -65,7 +65,7 @@ class BackupAlertContractTests(unittest.TestCase):
         text = DB_BACKUP.read_text(encoding="utf-8")
         self.assertIn("paperless_$DATE.sqlite3.gz", text)
         self.assertIn("/mnt/ssd/qacey/paperless/data/db.sqlite3", text)
-        self.assertNotIn("paperless-postgres", text)
+        self.assertIn("dump_postgres paperless-postgres", text)
         self.assertIn("paperless", BACKUP.read_text(encoding="utf-8"))
 
     def test_offsite_payload_is_small_and_excludes_heavy_state(self):

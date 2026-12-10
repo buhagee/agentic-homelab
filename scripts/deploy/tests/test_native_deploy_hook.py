@@ -59,7 +59,7 @@ class NativeDeployHookTests(unittest.TestCase):
                    'send_alert() { printf "alert:%s\\n" "$1" >> "$TEST_CALLS"; }\n'
                    'observe_incident() { printf "incident:%s:%s\\n" "$1" "$2" >> "$TEST_CALLS"; }\n')
         self.write(self.repo / "scripts/lib/platform-env.sh",
-                   "load_platform_env() { return 0; }\n")
+                   (ROOT / "scripts/lib/platform-env.sh").read_text())
         self.write(self.repo / "scripts/lib/render-config.sh",
                    "render_traefik_dynamic() { return 0; }\n")
         self.write(self.repo / "scripts/testing/build-changed-images.sh",
@@ -113,8 +113,8 @@ printf 'native:%s\\n' "$2" >> "$TEST_CALLS"
 printf '%s\\n' "${NATIVE_OUTPUT:-}"
 exit "$NATIVE_RESULT"
 """, executable=True)
-        for prefix in ("immich", "paperless"):
-            (self.backups / f"{prefix}_fixture.sql.gz").write_bytes(b"x" * 200)
+        for dump in ("immich_fixture.sql.gz", "paperless_fixture.sqlite3.gz"):
+            (self.backups / dump).write_bytes(b"x" * 200)
         self.git("add", "-A")
         self.git("commit", "-m", "fixture")
         self.git("remote", "add", "origin", str(self.origin))

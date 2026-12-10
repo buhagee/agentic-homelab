@@ -109,7 +109,8 @@ services:
       POSTGRES_DB: paperless
       POSTGRES_INITDB_ARGS: "--data-checksums"
     volumes:
-      - /mnt/ssd/qacey/postgres/paperless:/var/lib/postgresql/data
+      # Keep the data mount paired with the PostgreSQL major in versions.env.
+      - "${PAPERLESS_POSTGRES_BIND:-/mnt/ssd/qacey/postgres/paperless:/var/lib/postgresql/data}"
     networks:
       - paperless-data
     healthcheck:
@@ -160,10 +161,11 @@ services:
       - no-new-privileges:true
     environment:
       PAPERLESS_REDIS: redis://paperless-redis:6379
-      PAPERLESS_DATABASE_HOST: paperless-postgres
-      PAPERLESS_DATABASE_USER: paperless
-      PAPERLESS_DATABASE_PASSWORD: ${PAPERLESS_DB_PASSWORD}
-      PAPERLESS_DATABASE_NAME: paperless
+      PAPERLESS_DBENGINE: ${PAPERLESS_DBENGINE:-sqlite}
+      PAPERLESS_DBHOST: paperless-postgres
+      PAPERLESS_DBUSER: paperless
+      PAPERLESS_DBPASS: ${PAPERLESS_DB_PASSWORD}
+      PAPERLESS_DBNAME: paperless
       PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY}
       PAPERLESS_URL: https://paperless.${QACEY_DOMAIN}
       PAPERLESS_ALLOWED_HOSTS: paperless.${QACEY_DOMAIN}

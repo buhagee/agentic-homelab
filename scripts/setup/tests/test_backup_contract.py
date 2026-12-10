@@ -35,8 +35,8 @@ class BackupConfigContractTests(unittest.TestCase):
         self.assertIn("dump_sqlite", db_text)
         self.assertIn("paperless_$DATE.sqlite3.gz", db_text)
         self.assertIn("/mnt/ssd/qacey/paperless/data/db.sqlite3", db_text)
-        self.assertNotIn("dump_postgres paperless-postgres", db_text)
-        self.assertIn('*.sqlite3.gz', backup_text)
+        self.assertIn("dump_postgres paperless-postgres", db_text)
+        self.assertIn("paperless_dump_suffix", backup_text)
 
     def test_backup_failure_reason_is_logged(self):
         text = BACKUP.read_text(encoding="utf-8")

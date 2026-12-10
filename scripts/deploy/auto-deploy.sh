@@ -271,12 +271,15 @@ retire_containers() {
 }
 
 verify_fresh_dumps() {
-  local prefix
+  local prefix suffix paperless_suffix
+  source scripts/lib/platform-env.sh
+  paperless_suffix="$(paperless_dump_suffix "$PLATFORM_DIR")" || die "unknown Paperless backup format"
   for prefix in immich paperless; do
-    if ! find "$DB_BACKUP_DIR" -maxdepth 1 -type f \
-      \( -name "${prefix}_*.sql.gz" -o -name "${prefix}_*.sqlite3.gz" \) \
-      -newermt '-2 hours' -size +100c 2>/dev/null | grep -q .; then
-      die "no database dump newer than 2 hours for $prefix"
+    suffix=sql.gz
+    if [[ "$prefix" == paperless ]]; then suffix="$paperless_suffix"; fi
+    if ! find "$DB_BACKUP_DIR" -maxdepth 1 -type f -name "${prefix}_*.${suffix}" \
+      -newermt '-2 hours' -size +100c -print -quit | grep -q .; then
+      die "no ${suffix} database dump newer than 2 hours for $prefix"
     fi
   done
 }

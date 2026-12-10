@@ -37,7 +37,7 @@ class RestoreDrillContractTests(unittest.TestCase):
         self.assertIn("paperless_*.sqlite3.gz", text)
         self.assertIn("PRAGMA integrity_check", text)
         self.assertIn("SELECT count(*) FROM documents_document", text)
-        self.assertNotIn("postgres:", text)
+        self.assertIn('restore_drill_start_postgres "postgres:${POSTGRES_VERSION:?}" paperless paperless isolated', text)
         self.assertNotIn("/mnt/ssd/qacey/postgres", text)
 
     def test_docs_name_both_drills(self):
