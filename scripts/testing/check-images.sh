@@ -4,7 +4,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-RETRY_DELAY="${CHECK_IMAGES_RETRY_DELAY:-2}"
 
 cd "${REPO_ROOT}"
 
@@ -80,12 +79,15 @@ for image in "${images[@]}"; do
 
   resolved=0
   inspect_err=""
-  for _attempt in 1 2 3; do
-    if inspect_err="$(docker manifest inspect "${inspect_ref}" 2>&1 >/dev/null)"; then
+  # Read only the top-level manifest (or index) for each registry reference.
+  for delay in 0 5 20 60; do
+    if [[ "${delay}" != 0 ]]; then
+      sleep "${CHECK_IMAGES_RETRY_DELAY:-${delay}}"
+    fi
+    if inspect_err="$(docker buildx imagetools inspect --raw "${inspect_ref}" 2>&1 >/dev/null)"; then
       resolved=1
       break
     fi
-    sleep "${RETRY_DELAY}"
   done
 
   if [[ "${resolved}" -ne 1 ]]; then

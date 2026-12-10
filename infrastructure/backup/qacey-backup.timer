@@ -1,10 +1,9 @@
 [Unit]
-Description=Qacey Platform Backup Timer (Nightly at 02:00 AEST)
+Description=Qacey Platform Backup Timer (Nightly at 03:00 Sydney time)
 Documentation=https://github.com/qacey/qacey-platform
 
 [Timer]
-# Run nightly at 16:00 UTC = 02:00 AEST (03:00 AEDT during daylight saving).
-OnCalendar=*-*-* 16:00:00
+OnCalendar=*-*-* 03:00:00 Australia/Sydney
 # If system was off at scheduled time, run on next boot
 Persistent=true
 

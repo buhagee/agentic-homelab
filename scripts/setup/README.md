@@ -25,7 +25,7 @@ Hardens the home server (Ubuntu 25.04).
 - UFW firewall configuration
 - fail2ban installation
 - sysctl hardening (rp_filter, syncookies, etc.)
-- unattended-upgrades with auto-reboot
+- required package-update reboots at 02:00 Australia/Sydney via `qacey-maintenance-reboot.timer`. The timer skips missed windows. The backup runs at 03:00 in the same timezone.
 - CrowdSec sshd collection
 
 **Usage:**

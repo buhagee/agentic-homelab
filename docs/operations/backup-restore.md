@@ -1,6 +1,6 @@
 # Backup and restore
 
-Nightly backup runs at **16:00 UTC**:
+Nightly backup runs at **03:00 Sydney time**:
 
 1. `qacey-db-backup.service` writes logical PostgreSQL dumps to
    `/mnt/hdd1/qacey/db-backups/`.
