@@ -1,0 +1,7 @@
+[Unit]
+Description=Reboot the home server when a package update requires it
+ConditionPathExists=/run/reboot-required
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --check-inhibitors=yes --no-block reboot

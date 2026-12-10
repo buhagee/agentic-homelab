@@ -44,7 +44,7 @@ class CheckImagesTests(unittest.TestCase):
             "traefik:v3.7.1\nqacey/mcp-test:local\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("manifest inspect traefik:v3.7.1", calls)
+        self.assertIn("buildx imagetools inspect --raw traefik:v3.7.1", calls)
         self.assertNotIn("qacey/mcp-test:local", calls)
 
     def test_rejects_latest(self):
@@ -63,7 +63,7 @@ class CheckImagesTests(unittest.TestCase):
     def test_deduplicates_repeated_images(self):
         result, calls = self.run_script("redis:8-alpine\nredis:8-alpine\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls.count("manifest inspect redis:8-alpine"), 1)
+        self.assertEqual(calls.count("buildx imagetools inspect --raw redis:8-alpine"), 1)
 
     def test_rejects_latest_even_with_digest(self):
         result, _ = self.run_script("traefik:latest@sha256:abc\n")
@@ -81,7 +81,7 @@ class CheckImagesTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"manifest inspect isokoliuk/mcp-searxng@{digest}",
+            f"buildx imagetools inspect --raw isokoliuk/mcp-searxng@{digest}",
             calls,
         )
         self.assertNotIn(f":2.5.1@{digest}", calls)
