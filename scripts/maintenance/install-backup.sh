@@ -6,7 +6,7 @@
 # - restic (if not already installed)
 # - qacey-db-backup.service (database dumps)
 # - qacey-backup.service (local mirror + B2)
-# - qacey-backup.timer (nightly at 16:00 UTC / 02:00 AEST)
+# - qacey-backup.timer (nightly at 03:00 Sydney time)
 # - qacey-backup-verify.service/timer (daily repository and age check)
 #
 # Run as: sudo bash scripts/maintenance/install-backup.sh

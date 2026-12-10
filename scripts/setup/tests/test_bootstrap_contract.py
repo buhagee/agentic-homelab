@@ -54,6 +54,16 @@ class BootstrapContractTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_required_reboots_only_run_in_the_sydney_window(self) -> None:
+        assets = REPO_ROOT / "infrastructure" / "maintenance"
+        timer = (assets / "qacey-maintenance-reboot.timer").read_text()
+        service = (assets / "qacey-maintenance-reboot.service").read_text()
+        apt = (assets / "90qacey-reboot").read_text()
+        self.assertIn("OnCalendar=*-*-* 02:00:00 Australia/Sydney", timer)
+        self.assertIn("Persistent=false", timer)
+        self.assertIn("ConditionPathExists=/run/reboot-required", service)
+        self.assertIn('Unattended-Upgrade::Automatic-Reboot "false";', apt)
+
     def test_install_backup_resolves_repo_root_and_units_from_repo(self) -> None:
         script = INSTALL_BACKUP.read_text(encoding="utf-8")
 

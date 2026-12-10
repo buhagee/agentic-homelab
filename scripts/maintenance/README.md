@@ -24,7 +24,7 @@ Main backup script with two-phase approach.
 bash maintenance/backup.sh
 ```
 
-**Schedule:** Nightly via systemd timer at 16:00 UTC (02:00 AEST / 03:00 AEDT)
+**Schedule:** Nightly via systemd timer at 03:00 Sydney time
 
 **Alerting:** failure emails use the shared SMTP helper (`scripts/lib/send_email.py`).
 
@@ -67,7 +67,7 @@ bash maintenance/db-backup.sh
 Installs backup systemd units.
 
 **What it does:**
-- Creates the nightly backup timer at 16:00 UTC
+- Creates the nightly backup timer at 03:00 Sydney time
 - Installs the DB and file backup services
 - Installs the daily offsite verification timer at 18:00 UTC
 - Configures log rotation
@@ -196,7 +196,7 @@ bash maintenance/crowdsec-repair.sh
 ## Maintenance Schedule
 
 ### Daily (Automated)
-- `backup.sh` — 16:00 UTC (02:00 AEST / 03:00 AEDT) via systemd
+- `backup.sh` — 03:00 Sydney time via systemd
 - `db-backup.sh` — invoked by `qacey-db-backup.service` before `backup.sh`
 - `platform-healthcheck.sh` — every 15 minutes via `qacey-healthcheck.timer`
 
