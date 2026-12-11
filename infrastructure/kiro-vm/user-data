@@ -1,0 +1,168 @@
+#cloud-config
+# Ubuntu 24.04 NoCloud guest. The launcher supplies one validated public key.
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: kiro-admin
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: 'ALL=(ALL:ALL) NOPASSWD:ALL'
+    ssh_authorized_keys:
+      - '__OPERATOR_SSH_KEY__'
+  - name: kiro-agent
+    shell: /bin/bash
+    lock_passwd: true
+package_update: true
+packages:
+  - apparmor
+  - apparmor-utils
+  - ca-certificates
+  - curl
+  - git
+  - python3-venv
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/00-qacey-kiro.conf
+    permissions: '0644'
+    content: |
+      AllowUsers kiro-admin
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      DisableForwarding yes
+
+  # The upstream Noble profile shape, attached only to the pinned venv launcher.
+  - path: /etc/apparmor.d/kirocrew-userns
+    permissions: '0644'
+    content: |
+      abi <abi/4.0>,
+      include <tunables/global>
+      profile kirocrew-userns "/home/kiro-agent/.kiro/crew-venv/bin/kirocrew" flags=(unconfined) {
+        userns,
+      }
+
+  - path: /etc/qacey-kiro/initial-config.json
+    permissions: '0644'
+    content: |
+      {
+        "agent": {
+          "acp_backend": "kas",
+          "kas_bundle": true,
+          "approval_mode": "interactive",
+          "sandbox": "strict",
+          "sandbox_allow_unsandboxed_exec": false,
+          "sandbox_allow_no_isolation": false,
+          "max_subagents": 1
+        },
+        "auto_update": false
+      }
+
+  - path: /usr/local/libexec/qacey-kiro-bootstrap
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      umask 077
+      version=0.14.3
+      launcher="$HOME/.kiro/crew-venv/bin/kirocrew"
+      expected='9aa3ea653550ec083d2d8fa8593305e65bb77aa46aa4e736657a3cd4619e2750'
+      test "$(id -un)" = kiro-agent
+      install -d -m 0700 "$HOME/.kiro/crew"
+      if [ ! -e "$HOME/.kiro/crew/config.json" ]; then
+        install -m 0600 /etc/qacey-kiro/initial-config.json "$HOME/.kiro/crew/config.initial"
+        mv "$HOME/.kiro/crew/config.initial" "$HOME/.kiro/crew/config.json"
+      fi
+
+      case "$(findmnt -n -o FSTYPE --target /var/tmp)" in
+        ''|tmpfs|ramfs) echo 'Crew requires disk-backed /var/tmp' >&2; exit 1 ;;
+      esac
+      if [ ! -x "$launcher" ] || [ "$("$launcher" --version)" != "kirocrew $version" ]; then
+        # The upstream installer selects pipx if present. The AppArmor path and
+        # unit below require the managed venv layout of the stock Noble image.
+        if command -v pipx >/dev/null; then
+          echo 'Unexpected pipx installation; the pinned gateway requires the managed venv.' >&2
+          exit 1
+        fi
+        TMPDIR=$(mktemp -d /var/tmp/qacey-kiro-install.XXXXXXXX)
+        export TMPDIR
+        trap 'rm -rf -- "$TMPDIR"' EXIT
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+          --retry 3 --output "$TMPDIR/cli.sh" \
+          "https://raw.githubusercontent.com/kirodotdev/KiroCrew/v$version/cli.sh"
+        (cd "$TMPDIR" && printf '%s  cli.sh\n' "$expected" | sha256sum --check --strict -)
+        # cli.sh checks the versioned manifest signature and its wheel digest.
+        sh "$TMPDIR/cli.sh" --channel stable --version "$version" --system-python
+      fi
+      test "$("$launcher" --version)" = "kirocrew $version"
+      # An engine download can fail separately from the wheel installation.
+      "$launcher" kas install
+
+  - path: /usr/local/libexec/qacey-kiro-check-label
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      # Test the actual gateway's attachment after exec. An unconfined parent
+      # launching a Python interpreter from the same venv is a different path.
+      case "$(cat "/proc/$1/attr/current")" in
+        'kirocrew-userns (unconfined)'|'kirocrew-userns (enforce)') exit 0 ;;
+        *) echo 'Guest gateway lacks its kirocrew-userns AppArmor profile' >&2; exit 1 ;;
+      esac
+
+  - path: /etc/systemd/system/kirocrew.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Kiro Crew development gateway
+      Wants=network-online.target
+      Requires=apparmor.service
+      After=network-online.target apparmor.service
+      StartLimitIntervalSec=1h
+      StartLimitBurst=5
+
+      [Service]
+      Type=exec
+      User=kiro-agent
+      Group=kiro-agent
+      WorkingDirectory=/home/kiro-agent/projects
+      Environment=HOME=/home/kiro-agent TMPDIR=/var/tmp KIROCREW_BIND=127.0.0.1 KIROCREW_PORT=5476
+      Environment=PATH=/home/kiro-agent/.local/bin:/usr/local/bin:/usr/bin:/bin
+      UMask=0077
+      PrivateTmp=yes
+      ProtectSystem=full
+      InaccessiblePaths=/home/kiro-admin /root
+      ExecStartPre=/usr/local/libexec/qacey-kiro-bootstrap
+      ExecStart=/home/kiro-agent/.kiro/crew-venv/bin/kirocrew gateway
+      ExecStartPost=/usr/local/libexec/qacey-kiro-check-label ${MAINPID}
+      Restart=on-failure
+      RestartSec=1min
+      TimeoutStartSec=45min
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /usr/local/sbin/qacey-kiro-activate
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      chmod 0700 /home/kiro-admin /home/kiro-agent
+      runuser -u kiro-agent -- install -d -m 0700 /home/kiro-agent/projects
+      install -d -m 0755 /run/sshd
+      /usr/sbin/sshd -t
+      # Noble may have ssh.socket listening before ssh.service has started.
+      systemctl try-reload-or-restart ssh.service
+      test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+      /usr/sbin/apparmor_parser -r /etc/apparmor.d/kirocrew-userns
+      # Drop guest-root identity BEFORE the actual namespace check. Match
+      # Crew's split user/mount namespace setup including a private mount.
+      cd /
+      /usr/bin/aa-exec -p kirocrew-userns -- \
+        /usr/bin/setpriv --reuid=kiro-agent --regid=kiro-agent --clear-groups \
+        /usr/bin/unshare --user --map-current-user \
+        /usr/bin/unshare --mount --propagation private /usr/bin/true
+      systemctl daemon-reload
+      systemctl enable --now kirocrew.service
+
+runcmd:
+  - [/usr/local/sbin/qacey-kiro-activate]
