@@ -120,6 +120,8 @@ def boot():
     check_interface(virsh("dumpxml", "--inactive", DOMAIN))
     if domain.get("State") not in ("running", "shut off"):
         raise ValueError("Kiro guest must be running or shut off for boot enrollment")
+    if domain["State"] == "running":
+        check_interface(virsh("dumpxml", DOMAIN))
     if network.get("Active") == "no":
         virsh("net-start", NETWORK)
     elif network.get("Active") != "yes":

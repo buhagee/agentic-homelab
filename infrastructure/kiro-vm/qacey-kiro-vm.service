@@ -3,7 +3,7 @@ Description=Start the private Kiro guest after installing its bridge firewall
 RequiresMountsFor=/mnt/ssd/kiro-vm
 AssertPathIsMountPoint=/mnt/ssd
 Wants=network-online.target
-After=network-online.target nftables.service firewalld.service libvirtd.service virtqemud.service virtnetworkd.service libvirt-guests.service
+After=network-online.target docker.service ufw.service nftables.service firewalld.service libvirtd.service virtqemud.service virtnetworkd.service libvirt-guests.service
 
 [Service]
 Type=oneshot

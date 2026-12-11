@@ -106,6 +106,14 @@ class KiroNetworkTests(unittest.TestCase):
                 guard.boot()
             self.assertEqual(virsh.call_count, 1)
 
+    def test_rerun_validates_live_interface(self):
+        running = f"UUID: {guard.DOMAIN_UUID}\nAutostart: disable\nState: running\nManaged save: no"
+        network = f"UUID: {guard.NETWORK_UUID}\nAutostart: no\nActive: yes"
+        live = DOMAIN_XML.replace("kiro-dev-net", "default")
+        with patch.object(guard, "virsh", side_effect=[network, running, DOMAIN_XML, live]), \
+                self.assertRaisesRegex(ValueError, "filtered network"):
+            guard.boot()
+
     def test_boot_never_starts_guest_after_guard_failure(self):
         with patch("sys.argv", ["guard.py", "--boot"]), \
                 patch.object(guard, "apply", side_effect=ValueError("bad policy")), \

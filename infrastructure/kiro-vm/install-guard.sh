@@ -16,7 +16,10 @@ unit=/etc/systemd/system/qacey-kiro-vm.service
 # Refuse to replace foreign or changed destinations. Retrying a partial first
 # installation checks the completed files. Updates require operator review.
 check_file() {
-    if [ -L "$2" ] || { [ -e "$2" ] && ! cmp -s -- "$1" "$2"; }; then
+    if [ -L "$2" ] || { [ -e "$2" ] && {
+        [ ! -f "$2" ] || [ -n "$(find "$2" -maxdepth 0 \( ! -uid 0 -o -perm /022 \) -print)" ] ||
+        ! cmp -s -- "$1" "$2";
+    }; }; then
         echo "Existing destination requires operator review: $2" >&2
         exit 1
     fi
