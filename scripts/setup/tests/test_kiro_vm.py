@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import stat
 from pathlib import Path
 import tempfile
 import unittest
@@ -41,6 +43,19 @@ class KiroVmTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vm.image_digest(bad)
 
+    def test_management_inputs_reject_links_and_public_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "key"
+            path.touch(mode=0o600)
+            vm.trusted_path(path, stat.S_ISREG, os.getuid(), private=True)
+            link = Path(tmp) / "symlink"
+            link.symlink_to(path)
+            with self.assertRaises(ValueError):
+                vm.trusted_path(link, stat.S_ISREG, os.getuid())
+            path.chmod(0o666)
+            with self.assertRaises(ValueError):
+                vm.trusted_path(path, stat.S_ISREG, os.getuid())
+
     def test_failed_image_verification_does_not_publish_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             ssd = Path(tmp)
@@ -52,6 +67,39 @@ class KiroVmTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "signature"):
                     vm.prepare()
                 self.assertEqual(list(ssd.iterdir()), [])
+
+    def test_preparation_publishes_a_standalone_disk_and_public_seed(self):
+        commands = []
+
+        def fake_run(*args):
+            commands.append(args)
+            if args[0] == "ssh-keygen":
+                key = Path(args[-1])
+                key.write_text("private test fixture")
+                key.with_suffix(".pub").write_text("ssh-ed25519 AAAA hostname")
+            elif args[0] == "cloud-localds":
+                seed = Path(args[2]).read_text()
+                self.assertIn("ssh-ed25519 AAAA", seed)
+                self.assertNotIn("__OPERATOR_SSH_KEY__", seed)
+                self.assertNotIn("private test fixture", seed)
+                Path(args[1]).touch()
+            elif args[:2] == ("qemu-img", "convert"):
+                Path(args[-1]).touch()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ssd = Path(tmp)
+            target = ssd / "kiro-vm"
+            with (patch.object(vm, "VM", target), patch.object(vm, "SSD", ssd),
+                  patch.object(vm.shutil, "disk_usage") as space, patch.object(vm.os, "chown"),
+                  patch.object(vm.pwd, "getpwnam"), patch.object(vm, "run", side_effect=fake_run),
+                  patch.object(vm, "verified_image", return_value=ssd / "mock-image")):
+                space.return_value.free = 70 * vm.GIB
+                vm.prepare()
+            self.assertEqual(list(ssd.iterdir()), [target])
+            self.assertTrue((target / "disk.qcow2").is_file())
+            self.assertEqual((target / "admin").stat().st_mode & 0o777, 0o700)
+            self.assertEqual((target / "disk.qcow2").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(commands[-1][-1], "64G")
 
     def test_prepared_disk_is_never_replaced(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(vm, "VM", Path(tmp)):

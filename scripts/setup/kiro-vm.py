@@ -10,6 +10,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -33,6 +34,12 @@ def output(*args):
     return run(*args, stdout=subprocess.PIPE).stdout
 
 
+def trusted_path(path, kind, owner=0, private=False):
+    attrs = path.lstat()
+    if not kind(attrs.st_mode) or attrs.st_uid != owner or attrs.st_mode & (0o077 if private else 0o022):
+        raise ValueError(f"Unexpected ownership, type or permissions: {path}")
+
+
 def check_host():
     if os.geteuid() != 0:
         raise ValueError("Run this step in the operator's administrative terminal.")
@@ -41,8 +48,10 @@ def check_host():
     if not SSD.is_mount() or SSD.is_symlink():
         raise ValueError(f"Missing dedicated SSD mount at {SSD}")
     for path in (SSD, *SSD.parents, ASSETS, *ASSETS.parents):
-        if path.stat().st_uid != 0 or path.stat().st_mode & 0o022:
-            raise ValueError(f"Use root-controlled storage and setup sources: {path}")
+        trusted_path(path, stat.S_ISDIR)
+    for name in ("domain.xml", "network.xml", "filter.xml", "user-data", "ssh_config",
+                 "install-guard.sh", "guard.py", "guard.nft", "qemu-hook", "qacey-kiro-vm.service"):
+        trusted_path(ASSETS / name, stat.S_ISREG)
 
 
 def image_digest(manifest):
@@ -128,20 +137,28 @@ def define_new(file, list_args, dump_cmd, define_cmd):
         dump = output(*VIRSH, *dump_args)
         if ET.fromstring(dump).findtext("uuid") != uuid:
             raise ValueError(f"Name already in use by another libvirt resource: {name}")
-        if not receipt.is_file() or receipt.read_text() != fingerprint(dump):
+        trusted_path(receipt, stat.S_ISREG)
+        if receipt.read_text() != fingerprint(dump):
             raise ValueError(f"Unrecognized or changed definition for {name}; inspect the persistent XML.")
         return
-    if receipt.exists():
+    if receipt.exists() or receipt.is_symlink():
         raise ValueError(f"Enrolled resource {name} disappeared; inspect before recovering.")
     run(*VIRSH, define_cmd, path, "--validate")
     receipt.write_text(fingerprint(output(*VIRSH, *dump_args)))
 
 
 def enroll(blocked_cidrs):
-    if not (VM / "disk.qcow2").is_file() or not (VM / "seed.iso").is_file():
-        raise ValueError("Prepare the VM storage before enrollment.")
+    trusted_path(VM, stat.S_ISDIR)
+    trusted_path(VM / "admin", stat.S_ISDIR, private=True)
+    trusted_path(VM / "admin/id_ed25519", stat.S_ISREG, private=True)
+    trusted_path(VM / "admin/ssh_config", stat.S_ISREG)
+    trusted_path(VM / "disk.qcow2", stat.S_ISREG, pwd.getpwnam("libvirt-qemu").pw_uid, private=True)
+    trusted_path(VM / "seed.iso", stat.S_ISREG)
     if not blocked_cidrs or not blocked_cidrs.is_file():
         raise ValueError("Supply the reviewed list of public management IPs/CIDRs.")
+    for directory in blocked_cidrs.absolute().parents:
+        trusted_path(directory, stat.S_ISDIR)
+    trusted_path(blocked_cidrs, stat.S_ISREG)
     for file, schema in (("domain.xml", "domain"), ("network.xml", "network"), ("filter.xml", "nwfilter")):
         run("virt-xml-validate", ASSETS / file, schema)
     networks = output(*VIRSH, "net-list", "--all", "--name").split()
@@ -177,6 +194,12 @@ def main():
         return
     # Serialize concurrent operators; nothing is written by the default preview.
     check_host()
+    required = (("curl", "gpgv", "qemu-img", "ssh-keygen", "cloud-localds")
+                if args.action == "prepare" else ("virsh", "virt-xml-validate", "xmllint", "ip",
+                                                  "nft", "iptables", "systemctl"))
+    missing = [name for name in required if not shutil.which(name)]
+    if missing:
+        raise ValueError("Install the host prerequisites: " + ", ".join(missing))
     lock = os.open(SSD, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
