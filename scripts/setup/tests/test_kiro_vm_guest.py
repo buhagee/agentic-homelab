@@ -96,8 +96,8 @@ class KiroGuestTests(unittest.TestCase):
             initial = root / "initial.json"
             initial.write_text(guest_file("/etc/qacey-kiro/initial-config.json"))
             script = guest_file("/usr/local/libexec/qacey-kiro-bootstrap")
-            script = script.replace("/etc/qacey-kiro/initial-config.json", str(initial))
             script = script.replace("/var/tmp", str(scratch))
+            script = script.replace("/etc/qacey-kiro/initial-config.json", str(initial))
             env = {"HOME": str(home), "PATH": str(path)}
             result = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
