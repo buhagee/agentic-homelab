@@ -32,11 +32,14 @@ and is applied with:
 bash scripts/setup/apply-github-ruleset.sh buhagee/agentic-homelab
 ```
 
+The installer updates the repository’s existing `main-protection` branch ruleset in place, or creates it on first installation. It stops if a lookup fails or the matching rule is ambiguous.
+
 Required status checks:
 
 - `tests`
 - `compose-config`
 - `images`
+- `build-changed`
 - `renovate-config`
 - `secrets`
 - `automerge-policy`

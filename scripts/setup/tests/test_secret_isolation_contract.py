@@ -24,8 +24,9 @@ class AgentSecretIsolationTests(unittest.TestCase):
 
     def test_restore_docs_include_isolated_directory(self):
         text = DOC.read_text(encoding="utf-8")
-        self.assertIn("/srv/agentic-homelab-secrets", text)
-        self.assertIn("Restore", text)
+        self.assertIn("~/.config/qacey-secrets", text)
+        self.assertIn('target=$(readlink "$saved")', text)
+        self.assertIn('--include "$target"', text)
 
     def test_shell_syntax(self):
         result = subprocess.run(

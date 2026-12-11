@@ -45,6 +45,7 @@ class RestoreDrillContractTests(unittest.TestCase):
         self.assertIn("restore-drill-immich.sh", text)
         self.assertIn("restore-drill-paperless.sh", text)
         self.assertIn("throwaway container", text)
+        self.assertNotIn("docker exec -i immich-postgres psql", text)
 
     def test_shell_syntax(self):
         for script in (LIB, IMMICH, PAPERLESS):

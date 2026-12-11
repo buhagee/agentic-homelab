@@ -22,7 +22,7 @@
 #
 # Pre-requisites:
 #   1. sudo bash scripts/server-setup-oracle.sh  (OS hardening + Docker)
-#   2. Copy .env.oracle.example → .env.oracle and fill in all values
+#   2. Create a private .env.oracle as documented in docs/operations/deploy-runner.md
 #   3. sudo bash scripts/oracle-deploy.sh        (generates WireGuard keys + deploys)
 #
 # Management (from ~/qacey-platform on Oracle VPS):
@@ -86,7 +86,6 @@ services:
       - TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL=${ACME_EMAIL}
       - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN}
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./infrastructure/traefik/oracle/traefik.yml:/traefik.yml:ro
       - /opt/qacey/traefik/oracle/acme.json:/acme.json
       # Rendered dynamic config (secrets substituted by oracle-deploy.sh)

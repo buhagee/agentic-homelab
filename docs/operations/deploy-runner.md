@@ -259,6 +259,15 @@ observations. Backup and CrowdSec security notifications remain separate.
 ### Optional Oracle container health monitor
 
 The edge previously had no equivalent container-health timer in this repository.
+On a new Oracle VPS, create the private configuration in the reviewed checkout before entering credentials.
+
+```sh
+sudo install -m 0600 -o root -g root .env.oracle.example .env.oracle
+sudoedit .env.oracle
+```
+
+For an existing configuration, set the owner to root and the mode to 0600. The deployer and bouncer repair script check these permissions before reading the WireGuard, DNS and SMTP credentials.
+
 On the Oracle VPS only, from its reviewed checkout containing `.env.oracle`, run:
 
 ```sh

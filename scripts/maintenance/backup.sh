@@ -31,6 +31,7 @@ VERIFY_OFFSITE=0
 ALERT_ON_ERROR=1
 ALERT_SENT=0
 RESTIC_REPO_WOULD_INIT=0
+RESTIC_JOB_TAG=qacey-nightly
 
 parse_args() {
   for arg in "$@"; do
@@ -65,7 +66,7 @@ configure_restic_env() {
   local key
   local missing=()
 
-  load_platform_env "$PLATFORM_DIR"
+  load_platform_env "$PLATFORM_DIR" || return 1
 
   for key in B2_ACCOUNT_ID B2_ACCOUNT_KEY B2_BUCKET RESTIC_PASSWORD; do
     [[ -n "${!key:-}" ]] || missing+=("$key")
@@ -97,14 +98,11 @@ restic_repo_requires_init() {
 
 ensure_restic_repository_ready() {
   local output
-  local rc
+  local rc=0
 
   RESTIC_REPO_WOULD_INIT=0
 
-  set +e
-  output="$(restic cat config 2>&1)"
-  rc=$?
-  set -e
+  output="$(restic cat config 2>&1)" || rc=$?
 
   if [[ $rc -eq 0 ]]; then
     echo "Restic repository is accessible at $RESTIC_REPOSITORY."
@@ -126,7 +124,7 @@ ensure_restic_repository_ready() {
     fi
 
     echo "Initialising restic repository at $RESTIC_REPOSITORY..."
-    restic init
+    restic init || return 1
     return 0
   fi
 
@@ -174,12 +172,8 @@ append_latest_db_backups() {
 }
 
 verify_offsite_repository() {
-  local restic_rc
-
-  set +e
-  configure_restic_env
-  restic_rc=$?
-  set -e
+  local restic_rc=0
+  configure_restic_env || restic_rc=$?
 
   if [[ $restic_rc -eq 2 ]]; then
     echo "ERROR: B2 credentials not set — cannot verify offsite backup."
@@ -237,10 +231,8 @@ main() {
   [[ $DRY_RUN -eq 1 ]] && RSYNC_OPTS="$RSYNC_OPTS --dry-run"
 
   echo "Mirroring SSD → HDD2..."
-  set +e
-  rsync $RSYNC_OPTS /mnt/ssd/qacey/ /mnt/hdd2/qacey/ssd-mirror/
-  rc=$?
-  set -e
+  local rc=0
+  rsync $RSYNC_OPTS /mnt/ssd/qacey/ /mnt/hdd2/qacey/ssd-mirror/ || rc=$?
   if [[ $rc -ne 0 && $rc -ne 24 ]]; then
     fail "Qacey backup failed" "SSD → HDD2 rsync failed with exit code $rc. Check $LOG_FILE."
   elif [[ $rc -eq 24 ]]; then
@@ -248,10 +240,8 @@ main() {
   fi
 
   echo "Mirroring HDD1 → HDD2..."
-  set +e
-  rsync $RSYNC_OPTS /mnt/hdd1/qacey/ /mnt/hdd2/qacey/hdd1-mirror/
-  rc=$?
-  set -e
+  rc=0
+  rsync $RSYNC_OPTS /mnt/hdd1/qacey/ /mnt/hdd2/qacey/hdd1-mirror/ || rc=$?
   if [[ $rc -ne 0 && $rc -ne 24 ]]; then
     fail "Qacey backup failed" "HDD1 → HDD2 rsync failed with exit code $rc. Check $LOG_FILE."
   elif [[ $rc -eq 24 ]]; then
@@ -261,11 +251,8 @@ main() {
   echo "Phase 1 complete."
 
   # ── Phase 2: Backblaze B2 via restic (optional) ─────────────────────────────
-  local restic_rc
-  set +e
-  configure_restic_env
-  restic_rc=$?
-  set -e
+  local restic_rc=0
+  configure_restic_env || restic_rc=$?
 
   if [[ $restic_rc -eq 2 ]]; then
     echo "Phase 2: B2 credentials not set — skipping offsite backup."
@@ -343,7 +330,10 @@ main() {
     if [[ $RESTIC_REPO_WOULD_INIT -eq 1 ]]; then
       echo "Phase 2 dry run skipped because the restic repository is not initialised yet."
     else
-      BACKUP_CMD=(restic backup --exclude-caches)
+      local backup_host
+      backup_host="${RESTIC_HOST:-$(hostname)}"
+      [[ -n "$backup_host" ]] || fail "Qacey backup failed" "Cannot identify the backup host."
+      BACKUP_CMD=(restic backup --host "$backup_host" --tag "$RESTIC_JOB_TAG" --exclude-caches)
 
       # Exclude heavy Paperless originals from offsite backup to limit B2 usage.
       # Operators may choose to manage originals in a separate bucket or paid tier.
@@ -361,7 +351,7 @@ main() {
 
       # Keep a short offsite history so the repository stays practical for the B2 free tier.
       if [[ $DRY_RUN -eq 0 ]]; then
-        restic forget --prune --keep-last 2 || {
+        restic forget --host "$backup_host" --tag "$RESTIC_JOB_TAG" --group-by host --prune --keep-last 2 || {
           fail "Qacey backup failed" "restic retention prune failed after backup. Check $LOG_FILE."
         }
       fi

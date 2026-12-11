@@ -8,10 +8,8 @@
 #   - Creates required host directories
 #   - Starts all services via docker compose
 #
-# ⚠️  DO NOT re-run on an initialised instance — it regenerates secrets and
-#    overwrites .env files, breaking all running services. Use reset.sh first
-#    if you need to start over, or use the individual scripts in scripts/ for
-#    specific post-deploy tasks (setup-oauth.sh, etc.)
+# An interrupted bootstrap can be retried. An initialized instance should use
+# the individual post-deployment setup scripts.
 # =============================================================================
 set -euo pipefail
 umask 077
@@ -35,6 +33,9 @@ die()     { error "$*"; exit 1; }
 command -v docker >/dev/null 2>&1 || die "Docker not found. Install Docker first."
 command -v python3 >/dev/null 2>&1 || die "python3 not found."
 
+exec {setup_lock}<"${PLATFORM_DIR}"
+flock -n "${setup_lock}" || die "Another first-time setup is running."
+
 if [[ -f "${SENTINEL}" ]]; then
   warn "Already initialised (.qacey-initialized exists). Run reset.sh first to start over."
   exit 1
@@ -49,155 +50,22 @@ echo ""
 info "Platform repo: ${PLATFORM_DIR}"
 
 
-# ── Collect configuration ─────────────────────────────────────────────────────
-echo ""
-info "Collecting configuration..."
-echo ""
-
-# Domain
-read -rp "  QACEY_DOMAIN [example.com]: " INPUT_DOMAIN
-QACEY_DOMAIN="${INPUT_DOMAIN:-example.com}"
-
-# Detect prod vs dev
-if [[ "${QACEY_DOMAIN}" == *"example.com"* ]]; then
-  CERT_RESOLVER="cloudflare"
-  info "  Detected prod domain — using Cloudflare DNS-01 certs."
-  read -rp "  CLOUDFLARE_TUNNEL_TOKEN: " CLOUDFLARE_TUNNEL_TOKEN
-  [[ -n "${CLOUDFLARE_TUNNEL_TOKEN}" ]] || die "CLOUDFLARE_TUNNEL_TOKEN is required for prod."
-  read -rp "  CF_DNS_API_TOKEN: " CF_DNS_API_TOKEN
-  [[ -n "${CF_DNS_API_TOKEN}" ]] || die "CF_DNS_API_TOKEN is required for prod."
-  DESEC_TOKEN=""
-else
-  CERT_RESOLVER="letsencrypt"
-  info "  Detected dev domain — using deSEC DNS-01 certs."
-  read -rp "  DESEC_TOKEN: " DESEC_TOKEN
-  [[ -n "${DESEC_TOKEN}" ]] || die "DESEC_TOKEN is required for dev."
-  CLOUDFLARE_TUNNEL_TOKEN=""
-  CF_DNS_API_TOKEN=""
-fi
-
-read -rp "  ACME_EMAIL: " ACME_EMAIL
-[[ -n "${ACME_EMAIL}" ]] || die "ACME_EMAIL is required."
-
-read -rp "  ADMIN_USER [admin]: " INPUT_ADMIN_USER
-ADMIN_USER="${INPUT_ADMIN_USER:-admin}"
-read -rp "  ADMIN_EMAIL: " ADMIN_EMAIL
-[[ -n "${ADMIN_EMAIL}" ]] || die "ADMIN_EMAIL is required."
-
-while true; do
-  read -rsp "  ADMIN_PASSWORD: " ADMIN_PASSWORD; echo ""
-  # Validate: min 8 chars, at least 1 upper, 1 lower, 1 digit or special
-  if [[ ${#ADMIN_PASSWORD} -ge 8 ]] \
-    && echo "${ADMIN_PASSWORD}" | grep -q '[A-Z]' \
-    && echo "${ADMIN_PASSWORD}" | grep -q '[a-z]' \
-    && echo "${ADMIN_PASSWORD}" | grep -qE '[0-9!@#$%^&*()_+\-=]'; then
-    break
-  fi
-  warn "Password must be ≥8 chars with at least 1 uppercase, 1 lowercase, 1 digit or special char."
-done
-
-# ── Generate secrets ──────────────────────────────────────────────────────────
-info "Generating secrets..."
-
-gen_hex()    { openssl rand -hex "$1"; }
-gen_b64()    { openssl rand -base64 "$1"; }
-
-VAULTWARDEN_ADMIN_TOKEN="$(gen_hex 32)"
-
-
-# ── U-02 secrets ──────────────────────────────────────────────────────────
-# Preserve existing values on re-run (idempotent secret generation)
-prev_val() {
-  local key="$1"
-  local env_file
-  for env_file in "${PLATFORM_DIR}/secrets/.env" "${PLATFORM_DIR}/.env"; do
-    if [[ -f "$env_file" ]]; then
-      local value
-      value=$(grep "^${key}=" "$env_file" | cut -d= -f2- || true)
-      if [[ -n "$value" ]]; then
-        printf '%s' "$value"
-        return
-      fi
-    fi
-  done
-}
-
-IMMICH_DB_PASSWORD="$(prev_val IMMICH_DB_PASSWORD)"
-[[ -z "${IMMICH_DB_PASSWORD}" ]] && IMMICH_DB_PASSWORD="$(gen_hex 24)"
-
-# ── U-10: CrowdSec LAPI key ───────────────────────────────────────────────
-CROWDSEC_LAPI_KEY="$(prev_val CROWDSEC_LAPI_KEY)"
-[[ -z "${CROWDSEC_LAPI_KEY}" ]] && CROWDSEC_LAPI_KEY="$(gen_hex 32)"
-CROWDSEC_ENROLLMENT_TOKEN="$(prev_val CROWDSEC_ENROLLMENT_TOKEN)"
-success "Secrets generated."
-
-# ── Collect platform alert credentials ────────────────────────────
-info "=== Platform Alert Setup ==="
-echo ""
-read -rp  "  Alert recipient email: " ALERT_EMAIL_TO
-[[ -n "${ALERT_EMAIL_TO}" ]] || die "ALERT_EMAIL_TO is required for platform alerts."
-read -rp  "  Alert sender email (Google Workspace): " ALERT_EMAIL_FROM
-[[ -n "${ALERT_EMAIL_FROM}" ]] || die "ALERT_EMAIL_FROM is required."
-read -rp  "  SMTP username (usually the sender address): " SMTP_USER
-[[ -n "${SMTP_USER}" ]] || die "SMTP_USER is required."
-read -rsp "  SMTP app password: " SMTP_PASSWORD; echo ""
-[[ -n "${SMTP_PASSWORD}" ]] || die "SMTP_PASSWORD is required."
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_ENCRYPTION=starttls
-# ── Write public platform .env ────────────────────────────────────────────────
-info "Writing ${PLATFORM_DIR}/.env ..."
-cat > "${PLATFORM_DIR}/.env" <<EOF
-# Generated by first-time-setup.sh — $(date -u +%Y-%m-%dT%H:%M:%SZ)
-PLATFORM_DIR=${PLATFORM_DIR}
-
-QACEY_DOMAIN=${QACEY_DOMAIN}
-CERT_RESOLVER=${CERT_RESOLVER}
-ACME_EMAIL=${ACME_EMAIL}
-ADMIN_USER=${ADMIN_USER}
-ADMIN_EMAIL=${ADMIN_EMAIL}
-HOME_SERVER_IP=$(prev_val HOME_SERVER_IP)
-ORACLE_IP=$(prev_val ORACLE_IP)
-TRAEFIK_PROXY_IP=$(prev_val TRAEFIK_PROXY_IP)
-GOOGLE_CLIENT_ID=$(prev_val GOOGLE_CLIENT_ID)
-VAULTWARDEN_SSO_ENABLED=$(prev_val VAULTWARDEN_SSO_ENABLED)
-
-ALERT_EMAIL_TO=${ALERT_EMAIL_TO}
-ALERT_EMAIL_FROM=${ALERT_EMAIL_FROM}
-SMTP_HOST=${SMTP_HOST}
-SMTP_PORT=${SMTP_PORT}
-SMTP_USER=${SMTP_USER}
-SMTP_ENCRYPTION=${SMTP_ENCRYPTION}
-B2_ACCOUNT_ID=$(prev_val B2_ACCOUNT_ID)
-B2_BUCKET=$(prev_val B2_BUCKET)
-EOF
-chmod 600 "${PLATFORM_DIR}/.env"
-success "Platform .env written."
-
-# ── Write private secrets overlay ────────────────────────────────────────────
-info "Writing ${PLATFORM_DIR}/secrets/.env ..."
-sudo mkdir -p "${PLATFORM_DIR}/secrets"
-cat > "${PLATFORM_DIR}/secrets/.env" <<EOF
-# Generated by first-time-setup.sh — private secrets; do not commit.
-CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
-CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN}
-DESEC_TOKEN=${DESEC_TOKEN}
-ADMIN_PASSWORD=${ADMIN_PASSWORD}
-GOOGLE_CLIENT_SECRET=$(prev_val GOOGLE_CLIENT_SECRET)
-VAULTWARDEN_ADMIN_TOKEN=${VAULTWARDEN_ADMIN_TOKEN}
-IMMICH_DB_PASSWORD=${IMMICH_DB_PASSWORD}
-IMMICH_API_KEY=$(prev_val IMMICH_API_KEY)
-PAPER_SEARCH_MCP_CORE_API_KEY=$(prev_val PAPER_SEARCH_MCP_CORE_API_KEY)
-SMTP_PASSWORD=${SMTP_PASSWORD}
-HA_LONG_LIVED_TOKEN=$(prev_val HA_LONG_LIVED_TOKEN)
-CROWDSEC_LAPI_KEY=${CROWDSEC_LAPI_KEY}
-CROWDSEC_ENROLLMENT_TOKEN=${CROWDSEC_ENROLLMENT_TOKEN}
-WIREGUARD_HOME_PRIVATE_KEY=$(prev_val WIREGUARD_HOME_PRIVATE_KEY)
-B2_ACCOUNT_KEY=$(prev_val B2_ACCOUNT_KEY)
-RESTIC_PASSWORD=$(prev_val RESTIC_PASSWORD)
-EOF
-chmod 600 "${PLATFORM_DIR}/secrets/.env"
-success "Private secrets overlay written."
+# Validate the complete environment before replacing either operator file.
+python3 "${SCRIPT_DIR}/bootstrap-env.py" "${PLATFORM_DIR}"
+# shellcheck source=scripts/lib/platform-env.sh
+source "${PLATFORM_DIR}/scripts/lib/platform-env.sh"
+# Only retain the settings used by bootstrap. Other subprocesses (including
+# sudo) have no need for the database passwords, SMTP password or backup keys.
+mapfile -d '' -t setup_values < <(
+  load_platform_env "${PLATFORM_DIR}" || exit 1
+  printf '%s\0' "$QACEY_DOMAIN" "$ADMIN_EMAIL" "${CROWDSEC_ENROLLMENT_TOKEN:-}" "$CROWDSEC_LAPI_KEY"
+)
+[[ ${#setup_values[@]} == 4 ]] || die "Could not load the bootstrap settings."
+QACEY_DOMAIN="${setup_values[0]}"
+ADMIN_EMAIL="${setup_values[1]}"
+CROWDSEC_ENROLLMENT_TOKEN="${setup_values[2]}"
+CROWDSEC_LAPI_KEY="${setup_values[3]}"
+unset setup_values
 
 # ── Create host directories ───────────────────────────────────────────────────
 info "Creating host directories..."
@@ -258,43 +126,27 @@ info "Creating Docker networks..."
 docker network create qacey-proxy    2>/dev/null && success "Created qacey-proxy."    || warn "qacey-proxy already exists."
 docker network create qacey-internal 2>/dev/null && success "Created qacey-internal." || warn "qacey-internal already exists."
 
-# ── Validate compose config ───────────────────────────────────────────────────
-info "Validating docker compose config..."
-# shellcheck disable=SC1091
-source "${PLATFORM_DIR}/scripts/lib/platform-env.sh"
-set_platform_compose_env_args "${PLATFORM_DIR}"
-docker compose \
-  -f "${PLATFORM_DIR}/docker-compose.platform.yml" \
-  "${COMPOSE_ENV_ARGS[@]}" \
-  config --quiet
-success "Compose config valid."
-
 # ── Start services ────────────────────────────────────────────────────────────
 info "Starting all services (this may take a few minutes for first pull)..."
 [[ -f "${START_SCRIPT}" ]] || die "Missing start script: ${START_SCRIPT}"
 bash "${START_SCRIPT}"
 success "Services started."
 
-# ── U-12: Register CrowdSec Traefik bouncer (maxlerebourg plugin) ─────────────
-# The plugin runs inside Traefik (no separate container). Key must be registered
-# with the CrowdSec LAPI so the plugin can authenticate.
-# BOUNCER_KEY_<name> env var is not supported in CrowdSec v1.6.x with hyphens.
-# Register explicitly; key is persisted in /opt/qacey/crowdsec/config.
+# Register using cscli's private raw output, then render the generated credential.
+source "${PLATFORM_DIR}/scripts/lib/crowdsec.sh"
+source "${PLATFORM_DIR}/scripts/lib/render-config.sh"
 info "Registering CrowdSec Traefik bouncer..."
-if docker exec crowdsec cscli bouncers list 2>/dev/null | grep -q "traefik-bouncer"; then
-  info "traefik-bouncer already registered, skipping."
-else
-  MAX_CS=30; WAITED=0
-  until docker exec crowdsec cscli version >/dev/null 2>&1; do
-    sleep 2; WAITED=$((WAITED+2))
-    [[ ${WAITED} -lt ${MAX_CS} ]] || { warn "CrowdSec LAPI not ready — bouncer registration skipped. Run manually: docker exec crowdsec cscli bouncers add traefik-bouncer --key \$CROWDSEC_LAPI_KEY"; break; }
-  done
-  if docker exec crowdsec cscli version >/dev/null 2>&1; then
-    docker exec crowdsec cscli bouncers add traefik-bouncer --key "${CROWDSEC_LAPI_KEY}" \
-      && success "traefik-bouncer registered." \
-      || warn "Bouncer registration failed — run manually: docker exec crowdsec cscli bouncers add traefik-bouncer --key \$CROWDSEC_LAPI_KEY"
-  fi
-fi
+MAX_CS=30; WAITED=0
+until docker exec crowdsec cscli bouncers list >/dev/null 2>&1; do
+  sleep 2; WAITED=$((WAITED+2))
+  [[ ${WAITED} -lt ${MAX_CS} ]] || die "CrowdSec LAPI unavailable. Check docker logs crowdsec."
+done
+crowdsec_ip="$(docker inspect --format '{{with index .NetworkSettings.Networks "qacey-proxy"}}{{.IPAddress}}{{end}}' crowdsec)"
+[[ -n "$crowdsec_ip" ]] || die "CrowdSec has no address on qacey-proxy."
+ensure_bouncer crowdsec traefik-bouncer "${PLATFORM_DIR}/secrets/.env" CROWDSEC_LAPI_KEY "$crowdsec_ip" ||
+  die "Could not verify or register the CrowdSec bouncer."
+render_traefik_dynamic "${PLATFORM_DIR}"
+success "traefik-bouncer ready."
 
 # Install AppSec collections (U-12)
 info "Installing CrowdSec AppSec collections..."

@@ -13,6 +13,12 @@
 #
 # Changes to this file require oracle-traefik container restart.
 
+experimental:
+  plugins:
+    bouncer:
+      moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+      version: v1.8.4
+
 log:
   level: "WARN"
 
@@ -35,6 +41,7 @@ entryPoints:
       middlewares:
         - secure-headers@file
         - global-ratelimit@file
+        - crowdsec-bouncer@file
     transport:
       respondingTimeouts:
         readTimeout: 0        # No timeout for reading request body (large uploads)

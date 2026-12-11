@@ -334,8 +334,26 @@ for mp in /mnt/ssd /mnt/hdd1 /mnt/hdd2; do
   fi
 done
 
+# Set operator ownership on creation. Existing service data and mirror files
+# have their own owners, including the container's PostgreSQL account.
+create_storage_dir() {
+  local directory="$1"
+  if [[ ! -d "$directory" ]]; then
+    mkdir -- "$directory"
+    if ! chown -- buhagiar:buhagiar "$directory"; then
+      rmdir -- "$directory"
+      return 1
+    fi
+  fi
+}
+
+for mp in /mnt/ssd /mnt/hdd1 /mnt/hdd2; do
+  create_storage_dir "$mp/qacey"
+done
+
 # SSD directory structure (fast tier: databases, config, runtime)
 SSD_DIRS=(
+  /mnt/ssd/qacey/postgres
   /mnt/ssd/qacey/postgres/immich
   /mnt/ssd/qacey/vaultwarden
   /mnt/ssd/qacey/traefik
@@ -346,25 +364,23 @@ SSD_DIRS=(
   /mnt/ssd/qacey/scrutiny
   /mnt/ssd/qacey/immich-model-cache
 )
-for d in "${SSD_DIRS[@]}"; do mkdir -p "$d"; done
+for d in "${SSD_DIRS[@]}"; do create_storage_dir "$d"; done
 
 # HDD1 directory structure (bulk media: Immich uploads)
 HDD1_DIRS=(
   /mnt/hdd1/qacey/immich
   /mnt/hdd1/qacey/db-backups
 )
-for d in "${HDD1_DIRS[@]}"; do mkdir -p "$d"; done
+for d in "${HDD1_DIRS[@]}"; do create_storage_dir "$d"; done
 
 # HDD2 directory structure (mirror: populated by backup script only)
 HDD2_DIRS=(
   /mnt/hdd2/qacey/ssd-mirror
   /mnt/hdd2/qacey/hdd1-mirror
 )
-for d in "${HDD2_DIRS[@]}"; do mkdir -p "$d"; done
+for d in "${HDD2_DIRS[@]}"; do create_storage_dir "$d"; done
 
-# Hand ownership to the platform user
-chown -R buhagiar:buhagiar /mnt/ssd/qacey /mnt/hdd1/qacey /mnt/hdd2/qacey
-success "  Directory structure created and owned by buhagiar."
+success "  Storage directories ready."
 
 echo ""
 echo "╔══════════════════════════════════════════════════════════════╗"
