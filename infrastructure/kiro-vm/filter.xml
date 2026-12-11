@@ -1,0 +1,65 @@
+<filter name="kiro-dev-egress" chain="root">
+  <uuid>a498cc65-b682-48df-9bc6-17971fd90c03</uuid>
+  <!-- Enforce the MAC and the explicit IP from the single guest NIC. The routed
+       host guard in guard.nft checks destinations, states and ports after DNAT. -->
+  <rule action="drop" direction="out" priority="-900">
+    <mac match="no" srcmacaddr="$MAC"/>
+  </rule>
+  <rule action="accept" direction="out" priority="-800">
+    <arp opcode="Request" arpsrcmacaddr="$MAC" arpsrcipaddr="$IP" arpdstipaddr="192.168.231.1"/>
+  </rule>
+  <rule action="accept" direction="out" priority="-799">
+    <arp opcode="Reply" arpsrcmacaddr="$MAC" arpsrcipaddr="$IP" arpdstipaddr="192.168.231.1"/>
+  </rule>
+  <rule action="accept" direction="out" priority="-798">
+    <arp opcode="Request" arpsrcmacaddr="$MAC" arpsrcipaddr="0.0.0.0" arpdstipaddr="$IP"/>
+  </rule>
+  <rule action="accept" direction="in" priority="-790">
+    <arp srcmacaddr="52:54:00:4b:49:fe" arpsrcipaddr="192.168.231.1" arpdstipaddr="$IP"/>
+  </rule>
+  <rule action="accept" direction="in" priority="-789">
+    <arp opcode="Request" srcmacaddr="52:54:00:4b:49:fe" arpsrcipaddr="0.0.0.0" arpdstipaddr="$IP"/>
+  </rule>
+  <rule action="accept" direction="out" priority="-700">
+    <ip protocol="udp" srcipaddr="0.0.0.0" dstipaddr="255.255.255.255" srcportstart="68" dstportstart="67"/>
+  </rule>
+  <rule action="accept" direction="out" priority="-699">
+    <ip protocol="udp" srcipaddr="$IP" dstipaddr="255.255.255.255" srcportstart="68" dstportstart="67"/>
+  </rule>
+  <rule action="accept" direction="in" priority="-690">
+    <ip protocol="udp" srcmacaddr="52:54:00:4b:49:fe" srcipaddr="192.168.231.1" srcportstart="67" dstportstart="68"/>
+  </rule>
+
+  <rule action="accept" direction="out" priority="-680">
+    <ip protocol="udp" srcipaddr="$IP" dstipaddr="192.168.231.1" srcportstart="68" dstportstart="67" dstmacaddr="52:54:00:4b:49:fe"/>
+  </rule>
+  <rule action="accept" direction="out" priority="-679">
+    <ip protocol="tcp" srcipaddr="$IP" dstipaddr="192.168.231.1" srcportstart="22" dstmacaddr="52:54:00:4b:49:fe"/>
+  </rule>
+  <!-- tcp is a separate conntrack layer, after the Ethernet/IP rules. -->
+  <rule action="drop" direction="out" priority="100"><tcp dstipaddr="192.168.231.1" state="NEW,INVALID"/></rule>
+  <!-- Keep non-public destinations blocked at the guest TAP as well. -->
+  <rule action="drop" direction="out" priority="-650"><ip dstipaddr="0.0.0.0" dstipmask="8"/></rule>
+  <rule action="drop" direction="out" priority="-649"><ip dstipaddr="10.0.0.0" dstipmask="8"/></rule>
+  <rule action="drop" direction="out" priority="-648"><ip dstipaddr="100.64.0.0" dstipmask="10"/></rule>
+  <rule action="drop" direction="out" priority="-647"><ip dstipaddr="127.0.0.0" dstipmask="8"/></rule>
+  <rule action="drop" direction="out" priority="-646"><ip dstipaddr="169.254.0.0" dstipmask="16"/></rule>
+  <rule action="drop" direction="out" priority="-645"><ip dstipaddr="172.16.0.0" dstipmask="12"/></rule>
+  <rule action="drop" direction="out" priority="-644"><ip dstipaddr="192.0.0.0" dstipmask="24"/></rule>
+  <rule action="drop" direction="out" priority="-643"><ip dstipaddr="192.0.2.0" dstipmask="24"/></rule>
+  <rule action="drop" direction="out" priority="-642"><ip dstipaddr="192.88.99.0" dstipmask="24"/></rule>
+  <rule action="drop" direction="out" priority="-641"><ip dstipaddr="192.168.0.0" dstipmask="16"/></rule>
+  <rule action="drop" direction="out" priority="-640"><ip dstipaddr="198.18.0.0" dstipmask="15"/></rule>
+  <rule action="drop" direction="out" priority="-639"><ip dstipaddr="198.51.100.0" dstipmask="24"/></rule>
+  <rule action="drop" direction="out" priority="-638"><ip dstipaddr="203.0.113.0" dstipmask="24"/></rule>
+  <rule action="drop" direction="out" priority="-637"><ip dstipaddr="224.0.0.0" dstipmask="4"/></rule>
+  <rule action="drop" direction="out" priority="-636"><ip dstipaddr="240.0.0.0" dstipmask="4"/></rule>
+  <rule action="accept" direction="out" priority="-500">
+    <ip srcipaddr="$IP" dstmacaddr="52:54:00:4b:49:fe"/>
+  </rule>
+  <rule action="accept" direction="in" priority="-490">
+    <ip dstipaddr="$IP" srcmacaddr="52:54:00:4b:49:fe" dstmacaddr="$MAC"/>
+  </rule>
+  <!-- This also excludes IPv6, VLAN-tagged frames and other EtherTypes. -->
+  <rule action="drop" direction="inout" priority="1000"><mac/></rule>
+</filter>

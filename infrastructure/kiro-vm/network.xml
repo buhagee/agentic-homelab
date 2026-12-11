@@ -1,0 +1,17 @@
+<network xmlns:dnsmasq="http://libvirt.org/schemas/network/dnsmasq/1.0">
+  <name>kiro-dev-net</name>
+  <uuid>daed5af7-0fa3-4ce8-aa6d-152d32223b79</uuid>
+  <forward mode="nat"/>
+  <bridge name="kirobr0" stp="on" delay="0"/>
+  <mac address="52:54:00:4b:49:fe"/>
+  <port isolated="yes"/>
+  <dns enable="no"/>
+  <ip address="192.168.231.1" prefix="30">
+    <dhcp>
+      <host mac="52:54:00:4b:49:01" name="kiro-dev" ip="192.168.231.2"/>
+    </dhcp>
+  </ip>
+  <dnsmasq:options>
+    <dnsmasq:option value="dhcp-option=option:dns-server,1.1.1.1,1.0.0.1"/>
+  </dnsmasq:options>
+</network>
