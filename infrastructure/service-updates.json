@@ -41,6 +41,10 @@
     "deploy": "infrastructure/dev-agent/deployment.py",
     "reason": "Retired native gateway. Kept for migration."
   },
+  "infrastructure/kiro-vm/qacey-kiro-vm.service": {
+    "deploy": "infrastructure/kiro-vm/install-guard.sh",
+    "reason": "Operator-enrolled VM boot and network guard using host libvirt and nftables."
+  },
   "infrastructure/dev-agent/web/compose.yml": {
     "deploy": "scripts/setup/install-dev-web.py"
   },

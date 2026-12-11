@@ -61,6 +61,8 @@ from `secrets/.env` at start time; rendered files are gitignored.
 
 The [Codex foundation](docs/operations/codex.md) describes the dedicated development account. See [development operations](docs/operations/dev-operations.md) for the allowlisted host tools.
 
+For always-on Kiro development, the [Kiro VM runbook](docs/operations/kiro-vm.md) covers the isolated Ubuntu guest, native Mac relay, and host-approved recovery access.
+
 ## Security posture
 
 - No credentials in git. Secret values live in `secrets/.env` on the host.
