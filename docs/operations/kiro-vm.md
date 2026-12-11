@@ -39,6 +39,15 @@ Create a root-owned file listing **any externally routed IPv4 addresses or prefi
 install -d -m 0700 /etc/qacey-kiro-site
 editor /etc/qacey-kiro-site/blocked-cidrs
 python3 -I scripts/setup/kiro-vm.py enroll --blocked-cidrs /etc/qacey-kiro-site/blocked-cidrs
+virsh --connect qemu:///system list --name
+```
+
+Libvirt discovers QEMU hooks when its daemon starts. On this first enrollment with **no running guests**, reload hook discovery by restarting whichever QEMU daemon is active. If the listing contains another guest, schedule this daemon operation with its owner first. Socket activation loads the hook on the next start when the daemon is already inactive. [Libvirt hook execution](https://libvirt.org/hooks.html#script-execution)
+
+```sh
+for unit in virtqemud.service libvirtd.service; do
+    if systemctl is-active --quiet "$unit"; then systemctl restart "$unit"; fi
+done
 systemctl enable --now qacey-kiro-vm.service
 virsh --connect qemu:///system domstate kiro-dev
 ```
