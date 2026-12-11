@@ -43,12 +43,7 @@ http:
     # ── U-12: CrowdSec bouncer + AppSec WAF ──────────────────────────────────
     # maxlerebourg/crowdsec-bouncer-traefik-plugin — runs inside oracle-traefik process.
     # crowdsecLapiHost: crowdsec-oracle's static oracle_net IP (172.19.0.10).
-    # crowdsecAppsecEnabled: false — AppSec disabled on Oracle pending fix.
-    #   Root cause: crowdsec-oracle acquis.yaml Docker source reads oracle-traefik's
-    #   own stdout (which includes plugin log lines) instead of the access log JSON.
-    #   CrowdSec fails to parse it → AppSec never starts → plugin fails closed.
-    #   Fix: switch Oracle acquisition to file-based access log (requires volume mount).
-    #   Tracked as post-U-12 improvement. IP bouncer (LAPI stream) is active.
+    # The public entrypoint enforces IP decisions from LAPI. AppSec is disabled.
     crowdsec-bouncer:
       plugin:
         bouncer:
@@ -111,7 +106,7 @@ http:
     # Wildcard catch-all: forwards to home server Traefik via WireGuard tunnel.
     # Home Traefik handles per-service routing based on Host header.
     home-server:
-      rule: "HostRegexp(`^.+\\.qacey\\.com\\.au$`)"
+      rule: 'HostRegexp(`^.+[.]${QACEY_DOMAIN_REGEX}$`)'
       entryPoints:
         - websecure
       tls:

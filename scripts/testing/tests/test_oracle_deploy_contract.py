@@ -1,3 +1,7 @@
+import os
+import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -34,6 +38,47 @@ class OracleDeployContractTests(unittest.TestCase):
         text = REPAIR.read_text(encoding="utf-8")
         self.assertIn("${QACEY_DOMAIN}", text)
         self.assertNotIn("example.com", text)
+
+    def test_public_entrypoint_enforces_the_registered_plugin_without_engine_access(self):
+        config = (PASSTHROUGH.parents[1] / "traefik.yml").read_text()
+        entrypoint = config.split("  websecure:", 1)[1].split("    transport:", 1)[0]
+        self.assertIn("crowdsec-bouncer@file", entrypoint)
+        self.assertRegex(config, r"moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin\s+version: v\d+\.\d+\.\d+")
+        self.assertIn("    crowdsec-bouncer:\n      plugin:\n        bouncer:", PASSTHROUGH.read_text())
+        proxy = COMPOSE.read_text().split("  oracle-traefik:", 1)[1].split("  crowdsec-oracle:", 1)[0]
+        self.assertNotIn("docker.sock", proxy)
+
+    def test_rendered_home_router_accepts_only_configured_subdomains(self):
+        lib = REPO_ROOT / "scripts/lib/render-config.sh"
+        domain = "family.lab.example"
+        with tempfile.TemporaryDirectory() as tmp:
+            rendered = Path(tmp) / "routes.yml"
+            subprocess.run(
+                ["bash", "-ec", 'source "$1"; render_oracle_dynamic "$2" "$3"', "_",
+                 lib, PASSTHROUGH, rendered], check=True,
+                env=os.environ | {"QACEY_DOMAIN": domain, "CROWDSEC_ORACLE_LAPI_KEY": "a" * 64})
+            text = rendered.read_text()
+            self.assertNotIn("${", text)
+            rule = re.search(r"HostRegexp\(`([^`]+)`\)", text)[1]
+            self.assertRegex("vault." + domain, rule)
+            for other in (domain, "vault.familyXlab.example", "vault." + domain + ".invalid"):
+                self.assertNotRegex(other, rule)
+            self.assertEqual(rendered.stat().st_mode & 0o777, 0o600)
+
+    def test_oracle_env_requires_a_private_regular_file(self):
+        lib = REPO_ROOT / "scripts/lib/crowdsec.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "env"
+            env_file.touch(mode=0o600)
+            linked = Path(tmp) / "link"
+            linked.symlink_to(env_file)
+            def check(path):
+                return subprocess.run(["bash", "-c", 'source "$1"; check_oracle_env "$2"',
+                                       "_", lib, path], capture_output=True).returncode
+            self.assertEqual(check(env_file), 0)
+            self.assertNotEqual(check(linked), 0)
+            env_file.chmod(0o644)
+            self.assertNotEqual(check(env_file), 0)
 
     def test_next_steps_use_configured_values(self):
         text = ORACLE.read_text(encoding="utf-8")

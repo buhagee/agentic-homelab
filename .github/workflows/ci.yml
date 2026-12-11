@@ -28,6 +28,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: Install Restic for the local backup retention test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends restic
       - name: Run all tests
         run: bash scripts/testing/run-all.sh
 

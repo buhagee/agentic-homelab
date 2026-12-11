@@ -33,6 +33,7 @@
           { "context": "tests" },
           { "context": "compose-config" },
           { "context": "images" },
+          { "context": "build-changed" },
           { "context": "renovate-config" },
           { "context": "secrets" },
           { "context": "automerge-policy" },
