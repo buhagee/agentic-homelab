@@ -1,0 +1,11 @@
+Host kiro-dev
+    HostName 192.168.231.2
+    User kiro-admin
+    IdentityFile /mnt/ssd/kiro-vm/admin/id_ed25519
+    UserKnownHostsFile /mnt/ssd/kiro-vm/admin/known_hosts
+    GlobalKnownHostsFile /dev/null
+    StrictHostKeyChecking yes
+    IdentitiesOnly yes
+    IdentityAgent none
+    ForwardAgent no
+    ClearAllForwardings yes

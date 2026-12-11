@@ -1,0 +1,16 @@
+[Unit]
+Description=Start the private Kiro guest after installing its bridge firewall
+RequiresMountsFor=/mnt/ssd/kiro-vm
+AssertPathIsMountPoint=/mnt/ssd
+Wants=network-online.target
+After=network-online.target docker.service ufw.service nftables.service firewalld.service libvirtd.service virtqemud.service virtnetworkd.service libvirt-guests.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStopSec=150s
+ExecStart=/usr/bin/python3 -I /etc/libvirt/qacey-kiro-vm/guard.py --boot
+ExecStop=/usr/bin/python3 -I /etc/libvirt/qacey-kiro-vm/guard.py --shutdown
+
+[Install]
+WantedBy=multi-user.target

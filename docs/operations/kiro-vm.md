@@ -1,0 +1,98 @@
+# Kiro development VM
+
+The Mac runs its own Crew for design and research. A second Crew runs development jobs on the home server inside `kiro-dev`, an Ubuntu 24.04 LTS KVM guest with 16 GiB of RAM, two vCPUs and a 64 GiB virtual disk. Its dashboard listens on guest loopback. The Mac connects through Kiro's outbound relay. The operator manages sign-in, repository access and any future AWS roles.
+
+## Prepare the host
+
+Use the operator's administrative terminal on the physical home server. Confirm hardware virtualization, available memory during normal production load, and the mounted SSD. The setup reserves a separate directory on that disk. Keep the normal Qacey deployment and its existing backup trees separate.
+
+```sh
+ls -l /dev/kvm
+free -h
+findmnt --mountpoint /mnt/ssd
+df -h /mnt/ssd
+sudo apt-get install qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients cloud-image-utils libxml2-utils nftables iptables ebtables dnsmasq-base ubuntu-keyring
+```
+
+Preview from the development clone with `python3 -I scripts/setup/kiro-vm.py`. For enrollment, use a reviewed revision in a **root-owned checkout** with root-controlled ancestors. Run the remaining host commands in the operator's root shell from that checkout. The ordinary platform deployment does not enroll this VM. For example, after merge, use an independent checkout under `/root`. Substitute the exact reviewed merge SHA, verify it against the upstream PR, and use the same checkout for subsequent commands:
+
+```sh
+git clone https://github.com/buhagee/agentic-homelab.git /root/qacey-kiro-source
+cd /root/qacey-kiro-source
+git switch --detach REVIEWED_MERGE_SHA
+git rev-parse HEAD
+```
+
+```sh
+python3 -I scripts/setup/kiro-vm.py prepare
+```
+
+Preparation checks for at least 67 GiB of available SSD space, verifies Canonical's signed image manifest with the Ubuntu cloud-image keyring, converts the verified image to a standalone disk, and creates a NoCloud seed. A newly generated, VM-specific management private key stays under `/mnt/ssd/kiro-vm/admin/`, accessible only to host root. The seed contains its public key. Repeating preparation refuses to overwrite an existing guest disk.
+
+## Enroll networking and boot
+
+The guest uses `192.168.231.2/30` on `kirobr0`. Check for conflicts with the host's LAN, VPN and other virtual networks. The bridge gives only the hypervisor a direct SSH management path. Identity Center, Kiro inference and relay, Git over HTTPS and package downloads use outbound Internet access. Public DNS and NTP support the guest. The guest firewall policy runs on the hypervisor, outside the guest's control.
+
+Create a root-owned file listing **any externally routed IPv4 addresses or prefixes for the lab's public management endpoints**, including the home router's public address and the Oracle edge address where applicable. Use one address or CIDR per line. The operator owns this inventory and updates it when addresses change. A reviewed comment-only file is suitable if there are no such endpoints. The guard already blocks private ranges, host-local delivery and destination-NAT forwarding.
+
+```sh
+install -d -m 0700 /etc/qacey-kiro-site
+editor /etc/qacey-kiro-site/blocked-cidrs
+python3 -I scripts/setup/kiro-vm.py enroll --blocked-cidrs /etc/qacey-kiro-site/blocked-cidrs
+virsh --connect qemu:///system list --name
+```
+
+Libvirt discovers QEMU hooks when its daemon starts. On this first enrollment with **no running guests**, reload hook discovery by restarting whichever QEMU daemon is active. If the listing contains another guest, schedule this daemon operation with its owner first. Socket activation loads the hook on the next start when the daemon is already inactive. [Libvirt hook execution](https://libvirt.org/hooks.html#script-execution)
+
+```sh
+for unit in virtqemud.service libvirtd.service; do
+    if systemctl is-active --quiet "$unit"; then systemctl restart "$unit"; fi
+done
+systemctl enable --now qacey-kiro-vm.service
+virsh --connect qemu:///system domstate kiro-dev
+```
+
+The boot unit applies the guest's firewall rules before starting the network and VM. Leave libvirt's separate autostart flags disabled for both. The installer records libvirt definitions under the root-only management directory and verifies them on a retry. If a definition was edited or an installation stopped between definition and recording, inspect the persistent XML and disk before recovery. Preserve the existing VM and identities. Use `journalctl -u qacey-kiro-vm.service` for boot failures. Shut down the guest before a host-wide firewall flush or replacement. Bring it back through the boot unit after the host networking and firewall are ready.
+
+To update the list of public management addresses, edit the site file, validate the candidate, and install and apply it atomically to the kernel:
+
+```sh
+python3 -I /etc/libvirt/qacey-kiro-vm/guard.py --check --blocked-cidrs /etc/qacey-kiro-site/blocked-cidrs
+install -o root -g root -m 0600 /etc/qacey-kiro-site/blocked-cidrs /etc/libvirt/qacey-kiro-vm/blocked-public-v4
+python3 -I /etc/libvirt/qacey-kiro-vm/guard.py --apply
+```
+
+## Guest management and Codex access
+
+On the first boot, get the guest's **ED25519 SSH host-key fingerprint** from its local serial output. The serial log can contain other private output. Display only host fingerprints and use the one from this VM's current first boot. Run the first SSH connection in the same trusted host terminal, compare the fingerprint at the prompt, then accept it to pin the key.
+
+```sh
+awk '/BEGIN SSH HOST KEY FINGERPRINTS/{key=1} /END SSH HOST KEY FINGERPRINTS/{key=0} key && /SHA256:/ && /\(ED25519\)/' /var/log/libvirt/qemu/kiro-dev-serial.log
+ssh -F /mnt/ssd/kiro-vm/admin/ssh_config -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=ask kiro-dev
+```
+
+The login account is `kiro-admin` inside the VM. Complete setup and authenticate as the same user that owns the Crew process. Run these commands in the guest:
+
+```sh
+sudo cloud-init status --wait --long
+sudo systemctl status kirocrew.service
+sudo -iu kiro-agent
+~/.local/bin/kirocrew kas login --provider idc --start-url 'https://YOUR-ORGANIZATION.awsapps.com/start' --region YOUR_IDENTITY_CENTER_REGION
+~/.local/bin/kirocrew remote-control status
+```
+
+Replace the example start URL and region with your own organization settings. Create independent clones under `~/projects`; read each repository's guidance and use one writer per worktree. Configure any publishing identity separately. The guest ships without AWS platform permissions, administrative group membership for `kiro-agent`, host shares or forwarded credentials.
+
+**Codex recovery.** The host's existing native sudo grant lets Codex request an approved command to work as the guest's `kiro-agent`. After the host key is pinned, the command below uses the root-held recovery key. It opens a shell with the Kiro user's access to its projects, Crew state and credentials. Request fresh native approval for each use; keep the session under the development identity and the private key on the host. Kiro has no reciprocal login to Codex.
+
+```sh
+/usr/bin/sudo -n -- /usr/bin/ssh -F /mnt/ssd/kiro-vm/admin/ssh_config -tt kiro-dev sudo -iu kiro-agent
+```
+
+## Verify operation
+
+- Install the regular stable Kiro Crew desktop app on the Mac. Sign in separately through the same organizational Kiro profile and choose the VM under **Remote Crews**. Verify the organization allows relay access. The VM bootstrap pins Crew v0.14.3. [Kiro relay hosting and eligibility](https://github.com/kirodotdev/KiroCrew/blob/v0.14.3/src/kiro_crew/docs/remote-crew.md#hosting-this-crew-on-the-relay)
+- From the guest, confirm an HTTPS repository read succeeds. Test a known listening lab service from both the host and guest; the host should reach it and the guest should time out. Verify the host can reach only the intended guest management service and that `127.0.0.1:5476/api/ready` responds inside the guest. Confirm that `kiro-agent` has no sudo, Docker, or libvirt membership.
+- Start a harmless checkpointed task from the VM's Crew on a phone hotspot. Put the Mac to sleep, reconnect, and review the task output. In an idle maintenance window test guest reboot and recovery of a disposable checkpointed task. Monitor host available RAM, swap activity and service responsiveness during the first overnight build.
+- For maintenance, confirm active jobs are finished, then use `systemctl stop qacey-kiro-vm.service` to shut down the guest cleanly. Use `systemctl start qacey-kiro-vm.service` to bring it back or `systemctl disable --now qacey-kiro-vm.service` to keep it off across host reboots. Keep the disk and recovery identity for a later restart. Stage signed runtime or guest changes in a disposable guest first; update the version and installer checksum together. Schedule gateway restarts between jobs.
+- Back up Crew's application snapshot and the project working files to encrypted, operator-controlled storage. The existing platform rsync and offsite size budget do not cover the guest disk. Use `kirocrew snapshot` as the Crew user, preserve unpushed work, and test restoration with the gateway stopped in a disconnected disposable guest. Keep backup credentials outside the development account. [Crew snapshot and restore](https://kiro.dev/docs/crew/features/snapshot/)

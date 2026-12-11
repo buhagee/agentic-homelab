@@ -1,0 +1,11 @@
+#!/bin/sh
+# Empty stdout preserves the domain XML passed through libvirt's hook chain.
+if [ "$1" != "kiro-dev" ] || [ "$3" != "begin" ]; then exit 0; fi
+if [ "$2" = "restore" ]; then
+    echo "Kiro uses a guarded cold boot; recover the checkpoint in an operator maintenance window." >&2
+    exit 1
+fi
+if [ "$2" = "prepare" ]; then
+    exec /usr/bin/python3 -I /etc/libvirt/qacey-kiro-vm/guard.py --prepare
+fi
+exit 0

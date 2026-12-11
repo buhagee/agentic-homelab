@@ -56,6 +56,10 @@
     "deploy": "scripts/maintenance/platform-healthcheck.sh",
     "reason": "Runs platform code delivered from this repository."
   },
+  "infrastructure/kiro-vm/qacey-kiro-vm.service": {
+    "deploy": "infrastructure/kiro-vm/install-guard.sh",
+    "reason": "Operator-enrolled VM boot and network guard using host libvirt and nftables."
+  },
   "infrastructure/maintenance/qacey-maintenance-reboot.service": {
     "deploy": "scripts/setup/server-setup-home.sh",
     "reason": "The host systemd package supplies systemctl. Home-server setup installs the unit."
