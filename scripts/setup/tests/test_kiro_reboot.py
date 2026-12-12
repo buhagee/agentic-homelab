@@ -175,6 +175,139 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
 
 
+class StandbyWorkers(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.tmp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.proc = self.tmp / "proc"
+        self.stack.enter_context(patch.object(guest, "PROC", self.proc))
+        self.parent = self.proc / "123"
+        self.child = self.proc / "234"
+        self.uid = os.getuid()
+        for process in (self.parent, self.child):
+            for subdir in ("ns", "task", "fd", "fdinfo"):
+                (process / subdir).mkdir(parents=True)
+            (process / "exe").symlink_to("/usr/bin/python3.12")
+            for ns in ("pid", "user", "mnt"):
+                (process / "ns" / ns).symlink_to(ns + ":[1]")
+        (self.child / "stat").write_text("234 (python3.12) S 123 0\n")
+        self.main_thread = self.child / "task" / self.child.name
+        self.main_thread.mkdir()
+        (self.child / "wchan").write_text("pipe_read\n")
+        self.fd(self.parent, 11, "pipe:[707]", "01")
+        self.fd(self.child, 0, "pipe:[707]", "00")
+        (self.child / "syscall").write_text("0 0x0 0x100\n")
+        self.roles = {}
+
+    def fd(self, proc, number, target, mode):
+        path = proc / "fd" / str(number)
+        path.unlink(missing_ok=True)
+        path.symlink_to(target)
+        (proc / "fdinfo" / str(number)).write_text("flags:\t" + mode + "\n")
+
+    def classify(self, args):
+        (self.child / "cmdline").write_bytes(b"\0".join(args) + b"\0")
+        return guest.idle_gateway_child(self.child, 123, self.roles, self.uid)
+
+    def test_realpath_wait_requires_digest_owner_pipe_and_no_extra_code(self):
+        args = [b"python3.12", b"-I", b"-S", b"-c", b"fixture"]
+        with patch.object(guest, "FILESYSTEM_WORKER", guest.hashlib.sha256(b"fixture").hexdigest()):
+            self.assertTrue(self.classify(args))
+            self.assertFalse(self.classify(args[:-1] + [b"other"]))
+            self.assertFalse(self.classify(args + [b"extra"]))
+            (self.child / "syscall").write_text("1 0x0\n")
+            self.assertFalse(self.classify(args))
+            (self.child / "syscall").write_text("0 0x0\n")
+            self.fd(self.parent, 11, "pipe:[999]", "01")
+            self.assertFalse(self.classify(args))
+            self.fd(self.parent, 11, "pipe:[707]", "00")
+            self.assertFalse(self.classify(args))
+            (self.child / "stat").write_text("234 (python3.12) S 1 0\n")
+            self.assertFalse(self.classify(args))
+
+    def test_tracker_requires_its_exact_fd_and_only_one_tracker(self):
+        args = [b"python3.12", b"-c", b"from multiprocessing.resource_tracker import main;main(59)"]
+        self.fd(self.child, 59, "pipe:[707]", "00")
+        (self.child / "syscall").write_text("0 0x3b\n")
+        self.assertTrue(self.classify(args))
+        self.assertEqual(self.roles["tracker"], "pipe:[707]")
+        self.assertFalse(self.classify(args))
+        self.roles.clear()
+        self.assertFalse(self.classify(args[:-1] + [args[-1] + b";print(1)"]))
+        (self.child / "syscall").write_text("0 0x0\n")
+        self.assertFalse(self.classify(args))
+
+    def setup_index(self):
+        self.db = self.tmp / "session_index.db"
+        self.stack.enter_context(patch.object(guest, "INDEX_DB", self.db))
+        locks = []
+        for number, suffix in enumerate(("", "-wal", "-shm"), start=7):
+            path = Path(str(self.db) + suffix)
+            path.touch()
+            self.fd(self.child, number, path, "02")
+            info = path.stat()
+            device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+            if suffix != "-wal":
+                locks.append(f"1: POSIX ADVISORY READ 234 {device} 128 128\n")
+        self.locks = "".join(locks)
+        (self.proc / "locks").write_text(self.locks)
+        self.fd(self.child, 61, "pipe:[707]", "01")
+        (self.child / "status").write_text("SigIgn:\t0000000001001002\nSigCgt:\t0000000100004000\n")
+        for tid, channel, syscall in (("234", "futex_wait_queue", "202"), ("235", "hrtimer_nanosleep", "230"),
+                                      ("236", "futex_wait_queue", "202")):
+            thread = self.child / "task" / tid
+            thread.mkdir(exist_ok=True)
+            (thread / "wchan").write_text(channel)
+            (thread / "syscall").write_text(syscall + " 0x0")
+            (thread / "children").touch()
+        return [b"python3.12", b"-c", b"from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=61, pipe_handle=65)",
+                b"--multiprocessing-fork"]
+
+    def test_only_quiescent_derived_index_with_no_development_children(self):
+        args = self.setup_index()
+        self.assertTrue(self.classify(args))
+        self.assertEqual(self.roles["index"], "pipe:[707]")
+        self.assertFalse(self.classify(args))
+        self.roles.clear()
+        for active in (self.locks.replace("READ", "WRITE"), self.locks.splitlines()[0]):
+            (self.proc / "locks").write_text(active)
+            self.assertFalse(self.classify(args))
+        (self.proc / "locks").write_text(self.locks)
+        (self.main_thread / "children").write_text("555")
+        self.assertFalse(self.classify(args))
+        (self.main_thread / "children").write_text("")
+        (self.main_thread / "syscall").write_text("running")
+        self.assertFalse(self.classify(args))
+        (self.main_thread / "syscall").write_text("202 0x0")
+        other = self.tmp / "unrelated.db"
+        other.touch()
+        self.fd(self.child, 98, other, "02")
+        self.assertFalse(self.classify(args))
+
+    def test_full_census_rejects_unmatched_tracker_pipe(self):
+        self.setup_index()
+        (self.child / "status").write_text("Uid: " + str(self.uid) + "\n")
+        (self.child / "cgroup").write_text("0::/system.slice/kirocrew.service\n")
+        (self.parent / "status").write_text("Uid: " + str(self.uid) + "\n")
+        (self.parent / "cgroup").write_text("0::/system.slice/kirocrew.service\n")
+        def classify(base, gateway_pid, roles, uid):
+            roles.update(index="pipe:[707]", tracker="pipe:[708]")
+            return True
+        with patch.object(guest, "parent_pid", return_value=1), \
+                patch.object(guest.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=self.uid)), \
+                patch.object(guest, "idle_gateway_child", side_effect=classify), \
+                self.assertRaisesRegex(guest.Deferred, "unverified-index-worker-tracker"):
+            guest.check_processes((123, ID[1]), runtime=False)
+
+    def test_index_requires_the_reviewed_target(self):
+        args = self.setup_index()
+        self.assertFalse(self.classify(args[:-1] + [b"--arbitrary-process"]))
+        self.assertFalse(self.classify(args[:-2] + [args[-2] + b";print(1)", args[-1]]))
+        (self.child / "status").write_text("SigIgn: 0\nSigCgt: 0\n")
+        self.assertFalse(self.classify(args))
+
+
 class InhibitorTests(unittest.TestCase):
     def test_delay_allowed_shutdown_block_defers_and_unknown_fails_closed(self):
         def payload(mode):
