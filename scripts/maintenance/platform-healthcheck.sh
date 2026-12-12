@@ -120,7 +120,12 @@ finish_incidents() {
   if [[ $ORACLE -eq 1 ]]; then
     /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/lib/incident.py" --flush oracle. ||
       echo "Oracle incident delivery deferred" >&2
-  elif load_platform_env "$PLATFORM_DIR"; then
+  else
+    if [[ -f /etc/libvirt/qacey-kiro-vm/monitor-enabled ]]; then
+      /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/maintenance/kiro-vm-health.py" ||
+        echo "Kiro maintenance incident recording failed; retry next observation" >&2
+    fi
+    if ! load_platform_env "$PLATFORM_DIR"; then return 0; fi
     /usr/bin/timeout --kill-after=5s 90s /usr/bin/python3 -I -B "$PLATFORM_DIR/scripts/lib/incident.py" --flush home. ||
       echo "Home incident delivery deferred" >&2
     if [[ -f /var/lib/qacey-dev-deploy/watchdog-incidents.sqlite ]]; then
