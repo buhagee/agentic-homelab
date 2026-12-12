@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -32,6 +33,12 @@ LOGIN_UNIT = "systemd-user-sessions.service"
 NOLOGIN = Path("/run/nologin")
 LOCAL_NOLOGIN = Path("/etc/nologin")
 SSH_PAM = Path("/etc/pam.d/sshd")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+POWER_RESULT = Path("/var/lib/qacey-kiro-maintenance/last-power.json")
+SELF = "/usr/local/libexec/qacey-kiro-admission.py"
+POWER_UNIT = "qacey-kiro-power-transition"
+POWER_LOCK = Path("/run/qacey-kiro-power-transition.lock")
+POWER_ACTIONS = {"guest-reboot": "reboot", "poweroff-for-host": "poweroff"}
 
 
 class Deferred(Exception):
@@ -44,7 +51,7 @@ def command(*args, timeout=15):
 
 
 @contextlib.contextmanager
-def locked(path, *, dpkg=False, expected_uid=0):
+def locked(path, *, dpkg=False, expected_uid=0, wait=False):
     # dpkg uses POSIX record locks, not flock. Never unlink its lock files.
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o640 if dpkg else 0o600)
     try:
@@ -52,7 +59,7 @@ def locked(path, *, dpkg=False, expected_uid=0):
         if not stat.S_ISREG(data.st_mode) or data.st_uid != expected_uid or data.st_nlink != 1 or data.st_mode & 0o022:
             raise Deferred("untrusted-lock")
         method = fcntl.lockf if dpkg else fcntl.flock
-        method(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        method(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
@@ -368,6 +375,8 @@ def runtime_fence(action):
             release(tuple(saved["gateway"]))
         FENCE.unlink(missing_ok=True)
         return
+    if LOGIN_MARK.exists() or RESTART_APP.exists():
+        raise Deferred("guest-power-transition")
     if FENCE.exists():
         saved = json.loads(FENCE.read_text())
         if time.monotonic() - saved["at"] < 125:
@@ -449,15 +458,69 @@ def login_fence():
                 command(SYSTEMCTL, "stop", recovery + ".timer")
 
 
+def note_power(action, state, reason=None):
+    directory = POWER_RESULT.parent
+    directory.mkdir(mode=0o700, exist_ok=True)
+    record = {"boot_id": BOOT_ID.read_text().strip(), "action": action, "state": state,
+              "at": int(time.time()), "reason": reason}
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=".power-", delete=False) as file:
+        stage = Path(file.name)
+        try:
+            json.dump(record, file)
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(stage, POWER_RESULT)
+        finally:
+            stage.unlink(missing_ok=True)
+
+
+def sessions_closed():
+    # The management SSH session has to leave logind completely. Ignore only
+    # explicit per-user manager sessions; all other session classes must exit.
+    listing = command("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager")
+    for line in listing.splitlines():
+        sid = line.split()[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+            raise Deferred("unknown-login-session")
+        try:
+            session_class = command("/usr/bin/loginctl", "show-session", sid, "--property=Class", "--value")
+        except subprocess.CalledProcessError:
+            # It can vanish between list and show as SSH exits. Re-sample.
+            return False
+        if session_class not in ("manager", "manager-early"):
+            return False
+    return True
+
+
+def wait_for_logouts():
+    deadline = time.monotonic() + 25
+    while not sessions_closed():
+        if time.monotonic() >= deadline:
+            raise Deferred("guest-sessions-remain")
+        time.sleep(1)
+
+
+def submit_power(action):
+    # The submitting SSH/PAM session must exit. Do not use --pipe, --wait
+    # or an SSH background process. Only this boot's root systemd owns the
+    # remaining transaction. Its lifetime ends before the four-minute recovery.
+    command("/usr/bin/systemd-run", "--quiet", "--collect", "--service-type=exec",
+            "--unit=" + POWER_UNIT, "--property=RuntimeMaxSec=175s", "--property=TimeoutStopSec=5s",
+            "/usr/bin/python3", "-I", SELF, "finish-" + action)
+
+
 def guest_action(action):
     with contextlib.ExitStack() as stack:
+        if action in POWER_ACTIONS:
+            stack.enter_context(locked(POWER_LOCK))
         stack.enter_context(locked(SHARED_LOCK))
         for path in PACKAGE_LOCKS:
             stack.enter_context(locked(path, dpkg=True))
         if action == "guest-reboot" and not FLAG.exists():
             raise Deferred("guest-request-cleared")
-        if action in ("guest-reboot", "poweroff-for-host"):
+        if action in POWER_ACTIONS:
             stack.enter_context(login_fence())
+            wait_for_logouts()
         gateway = gate(runtime=False, commit=action != "check")
         if action == "check":
             return
@@ -476,8 +539,14 @@ def guest_action(action):
                 with RESTART_APP.open("x") as marker:
                     json.dump(gateway, marker)
                 command(SYSTEMCTL, "stop", GATEWAY, timeout=85)
-            power = "poweroff" if action == "poweroff-for-host" else "reboot"
-            command(SYSTEMCTL, "--check-inhibitors=yes", "--no-block", power)
+            if not sessions_closed() or not NOLOGIN.is_file():
+                raise Deferred("login-fence-changed")
+            if action == "guest-reboot" and not FLAG.exists():
+                raise Deferred("guest-request-cleared")
+            # Package locks have been held continuously. Check the operating
+            # system inhibitors at the point of action as the final authority.
+            note_power(action, "requesting")
+            command(SYSTEMCTL, "--check-inhibitors=yes", "--no-block", POWER_ACTIONS[action])
         except BaseException:
             if RESTART_APP.exists():
                 restore_gateway()
@@ -491,8 +560,36 @@ def main(argv):
         return 2
     os.umask(0o077)
     action = argv[0]
+    if action == "boot-id":
+        print(BOOT_ID.read_text().strip())
+        return 0
+    if action in POWER_ACTIONS:
+        if action == "guest-reboot" and not FLAG.exists():
+            raise Deferred("guest-request-cleared")
+        submit_power(action)
+        return 0
+    if action.startswith("finish-") and action[7:] in POWER_ACTIONS:
+        request = action[7:]
+        if (PROC / "self/cgroup").read_text().strip() != "0::/system.slice/" + POWER_UNIT + ".service":
+            raise Deferred("unmanaged-power-worker")
+        note_power(request, "checking")
+        try:
+            guest_action(request)
+        except (Deferred, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, Deferred) else type(exc).__name__
+            note_power(request, "deferred", reason)
+            raise
+        return 0
     if action == "recover-logins":
-        reopen_logins()
+        # The submitting worker and login recovery must never own admission
+        # simultaneously. This fallback fires after the bounded worker lifetime.
+        if LOGIN_MARK.exists():
+            with locked(POWER_LOCK, wait=True):
+                reopen_logins()
+                if not LOGIN_MARK.exists() and POWER_RESULT.exists():
+                    saved = json.loads(POWER_RESULT.read_text())
+                    if saved.get("action") in POWER_ACTIONS and saved.get("state") in ("checking", "requesting"):
+                        note_power(saved["action"], "deferred", "power-transition-interrupted")
         return 0
     if action == "operational":
         state = subprocess.run([SYSTEMCTL, "is-system-running"], capture_output=True, text=True, timeout=10)
@@ -501,7 +598,7 @@ def main(argv):
         return 0 if FLAG.exists() else 3
     if action in ("acquire-runtime", "release-runtime"):
         runtime_fence(action)
-    elif action in ("check", "test-gate", "poweroff-for-host", "guest-reboot"):
+    elif action in ("check", "test-gate"):
         guest_action(action)
     else:
         return 2

@@ -156,6 +156,9 @@ class GuestTests(unittest.TestCase):
                 patch.object(guest, "systemd_properties", return_value={"ActiveState": "inactive"}), \
                 patch.object(guest, "locked", return_value=nullcontext()), \
                 patch.object(guest, "login_fence", return_value=nullcontext()), \
+                patch.object(guest, "NOLOGIN", Path(__file__)), \
+                patch.object(guest, "sessions_closed", return_value=True), \
+                patch.object(guest, "note_power"), \
                 patch.object(guest, "gate", return_value=ID), patch.object(guest, "identity", return_value=ID), \
                 patch.object(guest, "command", side_effect=fail_on_power) as cmd:
             with self.assertRaisesRegex(guest.Deferred, "inhibited"):
@@ -165,6 +168,63 @@ class GuestTests(unittest.TestCase):
                 call(guest.SYSTEMCTL, "--check-inhibitors=yes", "--no-block", "poweroff"),
                 call(guest.SYSTEMCTL, "--no-block", "start", guest.GATEWAY),
             ])
+
+    def test_ssh_request_hands_off_without_a_power_or_lock_call(self):
+        with patch.object(guest.os, "geteuid", return_value=0), patch.object(guest, "command") as run, \
+                patch.object(guest, "guest_action") as transaction:
+            self.assertEqual(guest.main(["poweroff-for-host"]), 0)
+            transaction.assert_not_called()
+            run.assert_called_once()
+            args = run.call_args.args
+            self.assertEqual(args[0], "/usr/bin/systemd-run")
+            self.assertIn("--service-type=exec", args)
+            self.assertIn("--property=RuntimeMaxSec=175s", args)
+            self.assertEqual(args[-1], "finish-poweroff-for-host")
+            self.assertFalse({"--pipe", "--wait", "--pty"} & set(args))
+
+    def test_transient_worker_waits_out_ssh_then_rechecks_before_power(self):
+        calls = []
+        def action(*args, **kwargs):
+            calls.append(args)
+        with patch.object(guest, "locked", return_value=nullcontext()), \
+                patch.object(guest, "login_fence", return_value=nullcontext()), \
+                patch.object(guest, "sessions_closed", side_effect=[False, True, True]) as sessions, \
+                patch.object(guest.time, "sleep") as sleep, \
+                patch.object(guest, "NOLOGIN", Path(__file__)), \
+                patch.object(guest, "gate", return_value=None), patch.object(guest, "note_power"), \
+                patch.object(guest, "command", side_effect=action):
+            guest.guest_action("poweroff-for-host")
+            self.assertEqual(sessions.call_count, 3)
+            sleep.assert_called_once()
+            self.assertEqual(calls, [(guest.SYSTEMCTL, "--check-inhibitors=yes", "--no-block", "poweroff")])
+
+    def test_stuck_session_declines_worker_and_records_durable_result(self):
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            d = Path(directory)
+            proc = d / "proc"
+            (proc / "self").mkdir(parents=True)
+            (proc / "self/cgroup").write_text("0::/system.slice/qacey-kiro-power-transition.service")
+            stack.enter_context(patch.object(guest, "PROC", proc))
+            stack.enter_context(patch.object(guest.os, "geteuid", return_value=0))
+            stack.enter_context(patch.object(guest, "POWER_RESULT", d / "state/last-power.json"))
+            stack.enter_context(patch.object(guest, "locked", return_value=nullcontext()))
+            stack.enter_context(patch.object(guest, "login_fence", return_value=nullcontext()))
+            stack.enter_context(patch.object(guest, "sessions_closed", return_value=False))
+            stack.enter_context(patch.object(guest.time, "monotonic", side_effect=[0, 26]))
+            power = stack.enter_context(patch.object(guest, "command"))
+            with self.assertRaisesRegex(guest.Deferred, "guest-sessions-remain"):
+                guest.main(["finish-poweroff-for-host"])
+            record = json.loads(guest.POWER_RESULT.read_text())
+            self.assertEqual((record["state"], record["reason"]), ("deferred", "guest-sessions-remain"))
+            self.assertEqual(record["action"], "poweroff-for-host")
+            power.assert_not_called()
+
+    def test_only_manager_sessions_are_ignored(self):
+        for session_class, allowed in (("user", False), ("background", False), ("manager", True), ("unknown", False)):
+            with patch.object(guest, "command", side_effect=["54 1000 kiro-admin", session_class]):
+                self.assertEqual(guest.sessions_closed(), allowed)
+        with patch.object(guest, "command", side_effect=["c3 1000 account", subprocess.CalledProcessError(1, [])]):
+            self.assertFalse(guest.sessions_closed())
 
     def test_interrupted_login_fence_rolls_back_and_cancels_its_watchdog(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
@@ -367,17 +427,57 @@ class HostTests(unittest.TestCase):
 
     def test_guest_cannot_request_host_reboot(self):
         self.remote.return_value = 0
-        host.run(False)
-        self.assertEqual(self.remote.call_args_list, [call("pending"), call("check", timeout=60),
-                                                     call("guest-reboot", timeout=180)])
+        with patch.object(host, "verified_guest_reboot") as reboot:
+            host.run(False)
+            reboot.assert_called_once_with()
+        self.assertEqual(self.remote.call_args_list, [call("pending"), call("check", timeout=60)])
         self.local.assert_not_called()
+
+    def test_operator_guest_only_respects_scope_even_with_host_request(self):
+        host.HOST_FLAG.touch()
+        host.DEFERRED.write_text("100")
+        self.remote.return_value = 0
+        with patch.object(host.os, "geteuid", return_value=0), patch.object(host, "verified_guest_reboot") as reboot:
+            self.assertEqual(host.main(["--guest-reboot-only"]), 0)
+            reboot.assert_called_once_with()
+            self.local.assert_not_called()
+            self.assertEqual(host.DEFERRED.read_text(), "100")
+            self.remote.reset_mock()
+            self.remote.return_value = 3
+            self.assertEqual(host.main(["--guest-reboot-only"]), 75)
+            self.assertEqual(reboot.call_count, 1)
+
+    def test_changed_boot_id_is_required_even_after_a_reboot_event(self):
+        self.remote.return_value = 0
+        with patch.object(host, "guest_boot_id", return_value=b"unchanged"), \
+                patch.object(host.subprocess, "run", return_value=Mock(returncode=0)), \
+                patch.object(host.time, "monotonic", side_effect=[0, 0, 1, 76]), \
+                patch.object(host.time, "sleep"), self.assertRaisesRegex(host.Deferred, "guest-reboot-unconfirmed"):
+            host.verified_guest_reboot()
+        self.assertEqual(self.remote.call_args_list, [call("guest-reboot")])
+
+    def test_hypervisor_event_loss_waits_without_ssh_then_compares_boot_ids(self):
+        sequence = []
+        def boot_id():
+            sequence.append("ssh-id")
+            return b"old" if sequence.count("ssh-id") == 1 else b"new"
+        def record_sleep(seconds):
+            sequence.append(("sleep", seconds))
+        self.remote.side_effect = lambda action: sequence.append(action) or 0
+        with patch.object(host, "guest_boot_id", side_effect=boot_id), \
+                patch.object(host.subprocess, "run", return_value=Mock(returncode=1)) as virsh, \
+                patch.object(host.time, "monotonic", side_effect=[0, 2, 185, 185]), \
+                patch.object(host.time, "sleep", side_effect=record_sleep):
+            host.verified_guest_reboot()
+            self.assertIn("event", virsh.call_args.args[0])
+        self.assertEqual(sequence, ["ssh-id", "guest-reboot", ("sleep", 183), "ssh-id"])
 
     def test_confirm_host_flag_fenced_poweroff_and_trusted_domain_state(self):
         host.HOST_FLAG.touch()
         self.remote.return_value = 0
         self.state.side_effect = ["running", "shut off", "shut off"]
         host.run(False)
-        self.assertEqual(self.remote.call_args_list[-1], call("poweroff-for-host", timeout=180))
+        self.assertEqual(self.remote.call_args_list[-1], call("poweroff-for-host"))
         self.local.assert_called_once_with(host.SERVICE, "--check-inhibitors=yes", "--no-block", "reboot")
         self.assertFalse(host.RESTORE.exists())
 
@@ -407,7 +507,7 @@ class HostTests(unittest.TestCase):
         self.inhibitors.side_effect = host.Deferred("shutdown-inhibited")
         with self.assertRaisesRegex(host.Deferred, "shutdown-inhibited"):
             host.run(False)
-        self.assertNotIn(call("poweroff-for-host", timeout=180), self.remote.call_args_list)
+        self.assertNotIn(call("poweroff-for-host"), self.remote.call_args_list)
         self.local.assert_not_called()
 
     def test_restore_only_after_coordinator_requested_a_guest_shutdown(self):

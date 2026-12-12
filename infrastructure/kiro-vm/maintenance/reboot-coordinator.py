@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -36,14 +37,61 @@ def local(*args, timeout=15):
                                    text=True, env={**os.environ, "LC_ALL": "C"}, timeout=timeout).strip()
 
 
+def ssh_command(action):
+    return ["/usr/bin/ssh", "-nT", "-F", SSH_CONFIG, "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=8", "-o", "ServerAliveCountMax=2",
+            "kiro-dev", "sudo", "-n", "--", GUEST, action]
+
+
 def remote(action, timeout=30):
-    # Only a small exit status crosses back. The guest supplies no shell,
-    # executable, unit name, path, URL, or log text for the hypervisor.
-    return subprocess.run(["/usr/bin/ssh", "-nT", "-F", SSH_CONFIG, "-o", "BatchMode=yes",
-                           "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=8",
-                           "-o", "ServerAliveCountMax=2", "kiro-dev", "sudo", "-n", "--", GUEST, action],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          timeout=timeout).returncode
+    return subprocess.run(ssh_command(action), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=timeout).returncode
+
+
+def guest_boot_id():
+    # Trusted SSH pins the peer. Read only the one Linux-generated identifier;
+    # a guest can supply neither an unbounded host buffer nor command text.
+    with subprocess.Popen(ssh_command("boot-id"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            code = proc.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise Deferred("guest-boot-id-unavailable")
+        record = proc.stdout.read(38)
+    if code or not re.fullmatch(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n", record):
+        raise Deferred("guest-boot-id-unavailable")
+    return record[:-1]
+
+
+def verified_guest_reboot():
+    before = guest_boot_id()
+    code = remote("guest-reboot")
+    if code not in (0, 255):
+        raise Deferred("guest-reboot-not-queued")
+    # No SSH sessions while the worker is draining logind; virsh waits locally.
+    # A quick reset can precede subscription. After the transient worker's
+    # 175s lifetime + 5s stop timeout it is safe to compare even without an event.
+    quiet_until = time.monotonic() + 185
+    try:
+        event = subprocess.run([*LIBVIRT, "event", "--domain", VM, "--event", "reboot", "--timeout", "185"],
+                               timeout=195, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        observed = event.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        observed = False
+    if not observed:
+        time.sleep(max(0, quiet_until - time.monotonic()))
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
+        try:
+            if guest_boot_id() != before:
+                return
+        except Deferred:
+            pass
+        time.sleep(3)
+    raise Deferred("guest-reboot-unconfirmed")
 
 
 def guest_state():
@@ -97,13 +145,17 @@ def restore_if_needed():
         return
     if guest_state() == "shut off":
         local("/usr/bin/python3", "-I", "/etc/libvirt/qacey-kiro-vm/guard.py", "--boot", timeout=120)
-    elif remote("operational") != 0:
-        raise Deferred("guest-shutdown-recovery-pending")
+    else:
+        receipt = RESTORE.read_text().strip()
+        age = (time.time() - RESTORE.stat().st_mtime if receipt == "previously-running"
+               else time.monotonic() - float(receipt))
+        if age < 185 or remote("operational") != 0:
+            raise Deferred("guest-shutdown-recovery-pending")
     RESTORE.unlink()
 
 
 def wait_off():
-    deadline = time.monotonic() + 100
+    deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
         if guest_state() == "shut off":
             return
@@ -168,8 +220,7 @@ def run(check):
             print("Checked maintenance action:", action)
             return
         if action == "guest-reboot":
-            if remote("guest-reboot", timeout=180):
-                raise Deferred("guest-reboot-deferred-or-unconfirmed")
+            verified_guest_reboot()
         elif action in ("guest-poweroff-then-host-reboot", "host-reboot"):
             if not HOST_FLAG.exists():
                 raise Deferred("host-request-cleared")
@@ -177,8 +228,8 @@ def run(check):
                 # Sole authority for the HOST action is its local package flag.
                 # An SSH response is never accepted as evidence the VM is off.
                 with RESTORE.open("x") as receipt:
-                    receipt.write("previously-running\n")
-                code = remote("poweroff-for-host", timeout=180)
+                    receipt.write(str(time.monotonic()) + "\n")
+                code = remote("poweroff-for-host")
                 if code not in (0, 255):
                     raise Deferred("guest-poweroff-deferred")
                 wait_off()
@@ -203,13 +254,30 @@ def record_deferral():
 
 
 def main(argv):
-    if os.geteuid() or argv not in (["--check"], ["--run"], ["--recover"]):
+    if os.geteuid() or argv not in (["--check"], ["--run"], ["--recover"], ["--guest-reboot-only"]):
         return 2
     os.umask(0o077)
     if argv == ["--recover"]:
         with locked(STATE / "coordinator.lock"):
             restore_if_needed()
         return 0
+    if argv == ["--guest-reboot-only"]:
+        try:
+            with locked(STATE / "coordinator.lock"):
+                if guest_state() != "running" or not guest_pending():
+                    print("No running guest requesting a reboot.")
+                    return 75
+                if remote("check", timeout=60):
+                    raise Deferred("guest-work-or-unknown")
+                verified_guest_reboot()
+                if not HOST_FLAG.exists():
+                    DEFERRED.unlink(missing_ok=True)
+                print("Confirmed guest reboot from a changed boot ID.")
+            return 0
+        except (OSError, ValueError, subprocess.SubprocessError, Deferred) as exc:
+            print("Guest reboot deferred:", str(exc) if isinstance(exc, Deferred) else type(exc).__name__)
+            record_deferral()
+            return 75
     check = argv == ["--check"]
     if not check and datetime.now(ZoneInfo("Australia/Sydney")).hour != 2:
         print("Outside the Sydney reboot window.")
