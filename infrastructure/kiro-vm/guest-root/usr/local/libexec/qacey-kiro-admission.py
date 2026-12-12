@@ -3,10 +3,12 @@
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
+import re
 import stat
 import subprocess
 import sys
@@ -83,19 +85,31 @@ def identity():
     base = PROC / str(pid)
     if int((base / "status").read_text().split("Uid:", 1)[1].split()[0]) != pwd.getpwnam(AGENT).pw_uid:
         raise Deferred("wrong-gateway-owner")
-    listeners = []
-    for proto in ("tcp", "tcp6"):
+    # Linux tcp6 renders addresses as native-endian 32-bit words on this
+    # x86_64 guest. ::1 ends in 01000000. Crew may open both loopbacks.
+    loopbacks = {"tcp": "0100007F:1564", "tcp6": "00000000000000000000000001000000:1564"}
+    listeners = {}
+    for proto, expected in loopbacks.items():
         table = PROC / "net" / proto
         if proto == "tcp6" and not table.exists():
             continue
         for row in table.read_text().splitlines()[1:]:
             fields = row.split()
-            if fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == 5476:
-                listeners.append((fields[1], fields[9]))
-    if len(listeners) != 1 or listeners[0][0] != "0100007F:1564":
+            if fields[3] != "0A" or int(fields[1].rsplit(":", 1)[1], 16) != 5476:
+                continue
+            if fields[1] != expected or proto in listeners:
+                raise Deferred("gateway-listener")
+            listeners[proto] = "socket:[" + fields[9] + "]"
+    if "tcp" not in listeners:
         raise Deferred("gateway-listener")
-    socket_id = "socket:[" + listeners[0][1] + "]"
-    if not any(os.readlink(fd) == socket_id for fd in (base / "fd").iterdir()):
+    owned = set()
+    for fd in (base / "fd").iterdir():
+        try:
+            owned.add(os.readlink(fd))
+        except FileNotFoundError:
+            # Descriptor churn is expected. Every listener still needs a match.
+            continue
+    if not set(listeners.values()) <= owned:
         raise Deferred("gateway-listener-owner")
     return (pid, values["InvocationID"])
 
@@ -114,13 +128,139 @@ def parent_pid(path):
     return int((path / "stat").read_text().rsplit(")", 1)[1].split()[1])
 
 
-def idle_engine(base, gateway_pid):
+# Pinned Crew v0.14.3 isolated filesystem pool program. Unknown versions,
+# busy workers and any unrelated Python -c program defer maintenance.
+INDEX_DB = Path("/home/kiro-agent/.kiro/crew/sessions/.index/session_index.db")
+FILESYSTEM_WORKER = "287785f4fca8ee99024202635c335687e003f030b4a88eb3d81ec99dbb466498"
+
+
+def fd_mode(base, fd):
+    info = (base / "fdinfo" / fd).read_text().splitlines()
+    flags = next((line.partition(":")[2].strip() for line in info if line.startswith("flags:")), None)
+    if flags is None:
+        raise Deferred("unknown-fd-mode")
+    return int(flags, 8) & os.O_ACCMODE
+
+
+def waiting_for_parent_pipe(base, parent, fd):
+    # x86_64 SYS_read. Require a single-threaded worker blocked on the exact
+    # protocol pipe, with the service main process holding a write endpoint.
+    if {t.name for t in (base / "task").iterdir()} != {base.name}:
+        return False
+    syscall = (base / "syscall").read_text().split()
+    if len(syscall) < 2 or syscall[0] != "0" or int(syscall[1], 0) != fd:
+        return False
+    if (base / "wchan").read_text().strip() not in ("pipe_read", "anon_pipe_read"):
+        return False
+    number = str(fd)
+    target = os.readlink(base / "fd" / number)
+    if not re.fullmatch(r"pipe:\[\d+\]", target) or fd_mode(base, number) != os.O_RDONLY:
+        return False
+    for endpoint in (parent / "fd").iterdir():
+        try:
+            if os.readlink(endpoint) == target and fd_mode(parent, endpoint.name) == os.O_WRONLY:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def idle_index_database(base, uid):
+    # The keyword indexer is the sole spawned child holding this exact derived
+    # database, WAL and shared-memory file. Never open a user database as root.
+    expected = {}
+    for suffix in ("", "-wal", "-shm"):
+        path = Path(str(INDEX_DB) + suffix)
+        if path.resolve() != path:
+            return False
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
+            return False
+        expected[(info.st_dev, info.st_ino)] = suffix
+    opened = set()
+    for fd in (base / "fd").iterdir():
+        target = os.readlink(fd)
+        if re.fullmatch(r"(?:socket|pipe):\[\d+\]", target):
+            continue
+        info = fd.stat()
+        if stat.S_ISREG(info.st_mode):
+            key = (info.st_dev, info.st_ino)
+            if key not in expected:
+                return False
+            opened.add(key)
+    if opened != expected.keys():
+        return False
+    readers = set()
+    for row in (PROC / "locks").read_text().splitlines():
+        cols = row.split()
+        blocked = "->" in cols
+        if blocked:
+            cols.remove("->")
+        major, minor, inode = cols[5].split(":")
+        key = (os.makedev(int(major, 16), int(minor, 16)), int(inode))
+        if key in expected and (blocked or cols[3] != "READ"):
+            return False
+        if cols[4] == base.name:
+            if key not in expected or cols[1] != "POSIX" or cols[3] != "READ":
+                return False
+            readers.add(expected[key])
+    return readers == {"", "-shm"}
+
+
+def idle_index_threads(base):
+    status = dict(line.split(":", 1) for line in (base / "status").read_text().splitlines() if ":" in line)
+    # The upstream writer ignores SIGINT and handles SIGTERM to end its loop.
+    if not int(status["SigIgn"], 16) & (1 << 1) or not int(status["SigCgt"], 16) & (1 << 14):
+        return False
+    waits = []
+    for thread in (base / "task").iterdir():
+        if (thread / "children").read_text().strip():
+            return False
+        channel = (thread / "wchan").read_text().strip()
+        syscall = (thread / "syscall").read_text().split()[0]
+        wait = (channel, syscall)
+        if thread.name == base.name and wait != ("futex_wait_queue", "202"):
+            return False
+        waits.append(wait)
+    return sorted(waits) == [("futex_wait_queue", "202"), ("futex_wait_queue", "202"), ("hrtimer_nanosleep", "230")]
+
+
+def idle_python_helper(base, parent, args, roles, uid):
+    if os.readlink(base / "exe") != os.readlink(parent / "exe"):
+        return False
+    if any(os.readlink(base / "ns" / ns) != os.readlink(parent / "ns" / ns) for ns in ("pid", "mnt", "user")):
+        return False
+    if len(args) == 5 and args[1:4] == [b"-I", b"-S", b"-c"]:
+        if hashlib.sha256(args[4]).hexdigest() != FILESYSTEM_WORKER:
+            return False
+        roles["filesystems"] = roles.get("filesystems", 0) + 1
+        return roles["filesystems"] <= 8 and waiting_for_parent_pipe(base, parent, 0)
+    if len(args) == 3 and args[1] == b"-c":
+        tracker = re.fullmatch(rb"from multiprocessing\.resource_tracker import main;main\(([0-9]{1,7})\)", args[2])
+        if tracker and "tracker" not in roles and waiting_for_parent_pipe(base, parent, int(tracker[1])):
+            roles["tracker"] = os.readlink(base / "fd" / os.fsdecode(tracker[1]))
+            return True
+    if len(args) == 4 and args[1] == b"-c" and args[3] == b"--multiprocessing-fork" and "index" not in roles:
+        spawn = re.fullmatch(rb"from multiprocessing\.spawn import spawn_main; spawn_main\(tracker_fd=([0-9]{1,7}), pipe_handle=[0-9]{1,7}\)", args[2])
+        if spawn:
+            fd = os.fsdecode(spawn[1])
+            target = os.readlink(base / "fd" / fd)
+            if (re.fullmatch(r"pipe:\[\d+\]", target) and fd_mode(base, fd) == os.O_WRONLY
+                    and idle_index_threads(base) and idle_index_database(base, uid)):
+                roles["index"] = target
+                return True
+    return False
+
+
+def idle_gateway_child(base, gateway_pid, roles, uid):
     # Only the bundled ACP endpoint launched by this gateway is covered by its
     # work census. Detached children (including builds in the same cgroup)
     # are checked independently. An unrecognized runtime defers maintenance.
     args = (base / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-    if len(args) != 6 or args[1] != b"--experimental-wasm-modules":
+    if parent_pid(base) != gateway_pid:
         return False
+    if len(args) != 6 or args[1] != b"--experimental-wasm-modules":
+        return idle_python_helper(base, PROC / str(gateway_pid), args, roles, uid)
     node = Path(os.fsdecode(args[0]))
     script = Path(os.fsdecode(args[2]))
     root = Path("/home/kiro-agent/.kiro/crew/engines/kas")
@@ -128,8 +268,31 @@ def idle_engine(base, gateway_pid):
             and os.readlink(base / "exe") == str(node) and script.is_relative_to(root)
             and ".." not in script.parts and str(script).endswith("/bundle/node_modules/@kiro/agent/dist/server/acp-server.js")
             and args[3:5] == [b"--transport=stdio", b"--auth=acp-callback"]
-            and args[5].startswith(b"--cloud-config-endpoint=")
-            and parent_pid(base) == gateway_pid)
+            and args[5].startswith(b"--cloud-config-endpoint="))
+
+
+def user_manager(base):
+    return (os.readlink(base / "exe") in ("/usr/lib/systemd/systemd", "/lib/systemd/systemd")
+            and (base / "comm").read_text().strip() == "systemd"
+            and b"--user" in (base / "cmdline").read_bytes().split(b"\0"))
+
+
+def user_session_infrastructure(base, uid, group):
+    expected = f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope"
+    if group != expected:
+        return False
+    if user_manager(base):
+        return True
+    # On Noble the PAM worker retains systemd-executor as its executable.
+    # It must be the direct child of this UID's real systemd --user manager.
+    if ((base / "comm").read_text().strip() != "(sd-pam)"
+            or os.readlink(base / "exe") not in ("/usr/lib/systemd/systemd-executor",
+                                                "/usr/lib/systemd/systemd", "/lib/systemd/systemd")):
+        return False
+    parent = PROC / str(parent_pid(base))
+    return ((parent / "cgroup").read_text().strip() == "0::" + expected
+            and int((parent / "status").read_text().split("Uid:", 1)[1].split()[0]) == uid
+            and user_manager(parent))
 
 
 def check_processes(gateway, runtime):
@@ -139,6 +302,7 @@ def check_processes(gateway, runtime):
     while parent > 1 and parent not in ancestors:
         ancestors.add(parent)
         parent = parent_pid(PROC / str(parent))
+    roles = {}
     for base in PROC.iterdir():
         if not base.name.isdecimal() or int(base.name) in ancestors:
             continue
@@ -153,17 +317,17 @@ def check_processes(gateway, runtime):
                 continue
             if gateway and pid == gateway[0]:
                 continue
-            if uid == agent_uid and gateway and group == "/system.slice/" + GATEWAY and idle_engine(base, gateway[0]):
+            if uid == agent_uid and gateway and group == "/system.slice/" + GATEWAY and idle_gateway_child(base, gateway[0], roles, uid):
                 continue
-            if group.endswith(f"/user@{uid}.service/init.scope"):
-                # The per-user manager and its PAM worker can linger between logins.
-                if os.readlink(base / "exe") in ("/usr/lib/systemd/systemd", "/lib/systemd/systemd"):
-                    continue
+            if user_session_infrastructure(base, uid, group):
+                continue
             if (uid == agent_uid or 1000 <= uid < 65534 or group.startswith("/user.slice/") or group.startswith("/system.slice/run-")):
                 raise Deferred("developer-process-or-session")
         except FileNotFoundError:
             if base.exists():
                 raise Deferred("unstable-process")
+    if "index" in roles and roles["index"] != roles.get("tracker"):
+        raise Deferred("unverified-index-worker-tracker")
     if identity() != gateway:
         raise Deferred("gateway-changed")
 
