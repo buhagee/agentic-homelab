@@ -1,0 +1,326 @@
+#!/usr/bin/python3 -I
+"""Guest-root work census, owner-verified admission and coordinated shutdown."""
+
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import stat
+import subprocess
+import sys
+import time
+
+SYSTEMCTL = "/usr/bin/systemctl"
+GATEWAY = "kirocrew.service"
+AGENT = "kiro-agent"
+FENCE = Path("/run/qacey-kiro-runtime-fence")
+SHARED_LOCK = Path("/run/lock/qacey-kiro-maintenance.lock")
+PACKAGE_LOCKS = tuple(Path(p) for p in (
+    "/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
+    "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"))
+PROC = Path("/proc")
+FLAG = Path("/run/reboot-required")
+OWNER_HELPER = "/usr/local/libexec/qacey-kiro-owner-gate.py"
+BUSY = 75
+LOGIN_MARK = Path("/run/qacey-kiro-login-fence")
+LOGIN_UNIT = "systemd-user-sessions.service"
+
+
+class Deferred(Exception):
+    pass
+
+
+def command(*args, timeout=15):
+    return subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=timeout, text=True).strip()
+
+
+@contextlib.contextmanager
+def locked(path, *, dpkg=False, expected_uid=0):
+    # dpkg uses POSIX record locks, not flock. Never unlink its lock files.
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o640 if dpkg else 0o600)
+    try:
+        data = os.fstat(fd)
+        if not stat.S_ISREG(data.st_mode) or data.st_uid != expected_uid or data.st_nlink != 1 or data.st_mode & 0o022:
+            raise Deferred("untrusted-lock")
+        method = fcntl.lockf if dpkg else fcntl.flock
+        method(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def systemd_properties():
+    fields = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "InvocationID")
+    output = command(SYSTEMCTL, "show", "--property=" + ",".join(fields), GATEWAY)
+    values = dict(line.split("=", 1) for line in output.splitlines())
+    if set(values) != set(fields) or values["LoadState"] != "loaded":
+        raise Deferred("unknown-gateway")
+    return values
+
+
+def identity():
+    values = systemd_properties()
+    if (values["ActiveState"], values["SubState"]) == ("inactive", "dead"):
+        # An enabled but stopped service would be accidentally restarted by a reboot.
+        status = subprocess.run([SYSTEMCTL, "is-enabled", GATEWAY], capture_output=True,
+                                text=True, timeout=10)
+        if status.stdout.strip() == "disabled":
+            return None
+        raise Deferred("gateway-deliberately-stopped-or-unknown")
+    if (values["ActiveState"], values["SubState"]) != ("active", "running"):
+        raise Deferred("gateway-transition")
+    pid = int(values["MainPID"])
+    if (pid < 2 or values["ControlGroup"] != "/system.slice/" + GATEWAY
+            or len(values["InvocationID"]) != 32):
+        raise Deferred("gateway-identity")
+    base = PROC / str(pid)
+    if int((base / "status").read_text().split("Uid:", 1)[1].split()[0]) != pwd.getpwnam(AGENT).pw_uid:
+        raise Deferred("wrong-gateway-owner")
+    listeners = []
+    for proto in ("tcp", "tcp6"):
+        table = PROC / "net" / proto
+        if proto == "tcp6" and not table.exists():
+            continue
+        for row in table.read_text().splitlines()[1:]:
+            fields = row.split()
+            if fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == 5476:
+                listeners.append((fields[1], fields[9]))
+    if len(listeners) != 1 or listeners[0][0] != "0100007F:1564":
+        raise Deferred("gateway-listener")
+    socket_id = "socket:[" + listeners[0][1] + "]"
+    if not any(os.readlink(fd) == socket_id for fd in (base / "fd").iterdir()):
+        raise Deferred("gateway-listener-owner")
+    return (pid, values["InvocationID"])
+
+
+def owner(action):
+    result = subprocess.run([
+        "/usr/bin/setpriv", "--reuid=" + AGENT, "--regid=" + AGENT, "--clear-groups",
+        "--no-new-privs", "--", "/etc/qacey-kiro/current/bin/python", "-I", OWNER_HELPER, action,
+    ], cwd="/", env={"HOME": "/home/kiro-agent", "USER": AGENT, "LOGNAME": AGENT, "PATH": "/usr/bin:/bin"},
+       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+    if result.returncode:
+        raise Deferred("gateway-busy-or-unverified")
+
+
+def parent_pid(path):
+    return int((path / "stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+def idle_engine(base, gateway_pid):
+    # Only the bundled ACP endpoint launched by this gateway is covered by its
+    # work census. Detached children (including builds in the same cgroup)
+    # are checked independently. An unrecognized runtime defers maintenance.
+    args = (base / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+    if len(args) != 6 or args[1] != b"--experimental-wasm-modules":
+        return False
+    node = Path(os.fsdecode(args[0]))
+    script = Path(os.fsdecode(args[2]))
+    root = Path("/home/kiro-agent/.kiro/crew/engines/kas")
+    return (node.is_relative_to(root) and ".." not in node.parts and node.name == "node"
+            and os.readlink(base / "exe") == str(node) and script.is_relative_to(root)
+            and ".." not in script.parts and str(script).endswith("/bundle/node_modules/@kiro/agent/dist/server/acp-server.js")
+            and args[3:5] == [b"--transport=stdio", b"--auth=acp-callback"]
+            and args[5].startswith(b"--cloud-config-endpoint=")
+            and parent_pid(base) == gateway_pid)
+
+
+def check_processes(gateway, runtime):
+    agent_uid = pwd.getpwnam(AGENT).pw_uid
+    ancestors = set()
+    parent = os.getpid()
+    while parent > 1 and parent not in ancestors:
+        ancestors.add(parent)
+        parent = parent_pid(PROC / str(parent))
+    for base in PROC.iterdir():
+        if not base.name.isdecimal() or int(base.name) in ancestors:
+            continue
+        pid = int(base.name)
+        try:
+            status = (base / "status").read_text()
+            uid = int(status.split("Uid:", 1)[1].split()[0])
+            group = (base / "cgroup").read_text().strip().removeprefix("0::")
+            if group == "/system.slice/qacey-kiro-update.service":
+                if not runtime:
+                    raise Deferred("runtime-update")
+                continue
+            if gateway and pid == gateway[0]:
+                continue
+            if uid == agent_uid and gateway and group == "/system.slice/" + GATEWAY and idle_engine(base, gateway[0]):
+                continue
+            if group.endswith(f"/user@{uid}.service/init.scope"):
+                # The per-user manager and its PAM worker can linger between logins.
+                if os.readlink(base / "exe") in ("/usr/lib/systemd/systemd", "/lib/systemd/systemd"):
+                    continue
+            if (uid == agent_uid or 1000 <= uid < 65534 or group.startswith("/user.slice/") or group.startswith("/system.slice/run-")):
+                raise Deferred("developer-process-or-session")
+        except FileNotFoundError:
+            if base.exists():
+                raise Deferred("unstable-process")
+    if identity() != gateway:
+        raise Deferred("gateway-changed")
+
+
+def release(gateway):
+    if gateway is None:
+        return
+    unit = systemd_properties()
+    if unit["InvocationID"] == gateway[1] and unit["MainPID"] == str(gateway[0]) and identity() == gateway:
+        owner("release")
+
+
+def gate(runtime, commit):
+    gateway = identity()
+    if runtime and gateway is None:
+        raise Deferred("gateway-stopped")
+    check_processes(gateway, runtime)
+    if gateway:
+        owner("read")
+        if commit:
+            owner("commit")
+    try:
+        check_processes(gateway, runtime)
+    except BaseException:
+        if commit:
+            release(gateway)
+        raise
+    return gateway
+
+
+def runtime_fence(action):
+    # The root update worker holds SHARED_LOCK over staging, activation and rollback.
+    if action == "release-runtime":
+        if not FENCE.exists():
+            return
+        saved = json.loads(FENCE.read_text())
+        if time.monotonic() - saved["at"] < 115:
+            release(tuple(saved["gateway"]))
+        FENCE.unlink(missing_ok=True)
+        return
+    if FENCE.exists():
+        saved = json.loads(FENCE.read_text())
+        if time.monotonic() - saved["at"] < 125:
+            raise Deferred("previous-runtime-fence")
+        FENCE.unlink()
+    with contextlib.ExitStack() as stack:
+        for path in PACKAGE_LOCKS:
+            stack.enter_context(locked(path, dpkg=True))
+        gateway = gate(runtime=True, commit=True)
+        try:
+            with FENCE.open("x") as state:
+                json.dump({"gateway": gateway, "at": time.monotonic()}, state)
+        except BaseException:
+            release(gateway)
+            raise
+
+
+def reopen_logins():
+    if not LOGIN_MARK.exists():
+        return
+    state = subprocess.run([SYSTEMCTL, "is-system-running"], timeout=10, capture_output=True, text=True)
+    if state.stdout.strip() not in ("running", "degraded"):
+        return
+    command(SYSTEMCTL, "start", LOGIN_UNIT)
+    LOGIN_MARK.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def login_fence():
+    # This dedicated guest's only remote Linux login is kiro-admin via PAM.
+    # A new login is blocked before the final work census. A transient timer
+    # reopens admission if this SSH helper disappears before shutdown.
+    if any(path.exists() for path in (Path("/run/nologin"), Path("/etc/nologin"), LOGIN_MARK)):
+        raise Deferred("logins-already-inhibited")
+    if command(SYSTEMCTL, "is-active", LOGIN_UNIT) != "active":
+        raise Deferred("unknown-login-policy")
+    pam = [line.split("#", 1)[0].split() for line in Path("/etc/pam.d/sshd").read_text().splitlines()]
+    if not any(row == ["account", "required", "pam_nologin.so"] for row in pam):
+        raise Deferred("unknown-ssh-pam-policy")
+    if "usepam yes" not in command("/usr/sbin/sshd", "-T").splitlines():
+        raise Deferred("unknown-ssh-pam-policy")
+    recovery = "qacey-kiro-login-recover-" + str(os.getpid())
+    # Arm recovery before publishing the marker or changing login admission.
+    command("/usr/bin/systemd-run", "--quiet", "--collect", "--on-active=4min",
+            "--unit=" + recovery, "/usr/bin/python3", "-I",
+            "/usr/local/libexec/qacey-kiro-admission.py", "recover-logins")
+    committed = False
+    try:
+        with LOGIN_MARK.open("x") as marker:
+            marker.write("guest-maintenance\n")
+        command(SYSTEMCTL, "stop", LOGIN_UNIT)
+        if not Path("/run/nologin").is_file():
+            raise Deferred("login-fence-unconfirmed")
+        yield
+        committed = True
+    finally:
+        if not committed:
+            reopen_logins()
+            # The fallback may still be useful if reopening failed.
+            if not LOGIN_MARK.exists():
+                command(SYSTEMCTL, "stop", recovery + ".timer")
+
+
+def guest_action(action):
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(locked(SHARED_LOCK))
+        for path in PACKAGE_LOCKS:
+            stack.enter_context(locked(path, dpkg=True))
+        if action == "guest-reboot" and not FLAG.exists():
+            raise Deferred("guest-request-cleared")
+        if action in ("guest-reboot", "poweroff-for-host"):
+            stack.enter_context(login_fence())
+        gateway = gate(runtime=False, commit=action != "check")
+        if action == "check":
+            return
+        if action == "test-gate":
+            release(gateway)
+            return
+        stopped = False
+        try:
+            # Stop the verified invocation within Crew's 120-second committed
+            # hold. A slow system shutdown cannot outlive the fence and admit
+            # more work. A previously disabled gateway stays stopped.
+            if gateway:
+                if identity() != gateway:
+                    raise Deferred("gateway-changed")
+                command(SYSTEMCTL, "stop", GATEWAY, timeout=85)
+                stopped = True
+            power = "poweroff" if action == "poweroff-for-host" else "reboot"
+            command(SYSTEMCTL, "--check-inhibitors=yes", "--no-block", power)
+        except BaseException:
+            if stopped:
+                command(SYSTEMCTL, "start", "--no-block", GATEWAY)
+            elif gateway:
+                release(gateway)
+            raise
+
+
+def main(argv):
+    if len(argv) != 1 or os.geteuid() != 0:
+        return 2
+    os.umask(0o077)
+    action = argv[0]
+    if action == "recover-logins":
+        reopen_logins()
+        return 0
+    if action == "pending":
+        return 0 if FLAG.exists() else 3
+    if action in ("acquire-runtime", "release-runtime"):
+        runtime_fence(action)
+    elif action in ("check", "test-gate", "poweroff-for-host", "guest-reboot"):
+        guest_action(action)
+    else:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Deferred, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        print(str(exc) if isinstance(exc, Deferred) else "maintenance-evidence-unavailable",
+              file=sys.stderr)
+        sys.exit(BUSY)

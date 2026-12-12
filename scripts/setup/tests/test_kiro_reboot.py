@@ -1,0 +1,196 @@
+"""Kiro maintenance decisions on isolated state. No real power calls or services."""
+
+from contextlib import ExitStack, nullcontext
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, call, patch
+
+ASSETS = Path(__file__).resolve().parents[3] / "infrastructure/kiro-vm"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+guest = load("admission", ASSETS / "guest-root/usr/local/libexec/qacey-kiro-admission.py")
+host = load("coordinator", ASSETS / "maintenance/reboot-coordinator.py")
+owner = load("owner_gate", ASSETS / "guest-root/usr/local/libexec/qacey-kiro-owner-gate.py")
+ID = (42, "x" * 32)
+
+
+class GuestTests(unittest.TestCase):
+    def test_real_detached_process_defers_before_a_gate_or_power_call(self):
+        # Spawn a genuinely detached workload, exposing only its own proc entry
+        # and this test's parent chain to the production census.
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            path = Path(directory)
+            child = subprocess.Popen(["/usr/bin/sleep", "30"], start_new_session=True)
+            stack.callback(child.wait, 5)
+            stack.callback(child.terminate)
+            (path / str(child.pid)).symlink_to(Path("/proc") / str(child.pid))
+            pid = os.getpid()
+            while pid > 1:
+                (path / str(pid)).symlink_to(Path("/proc") / str(pid))
+                pid = guest.parent_pid(Path("/proc") / str(pid))
+            stack.enter_context(patch.object(guest, "PROC", path))
+            stack.enter_context(patch.object(guest.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=os.getuid())))
+            stack.enter_context(patch.object(guest, "identity", return_value=ID))
+            provider = stack.enter_context(patch.object(guest, "owner"))
+            power = stack.enter_context(patch.object(guest, "command"))
+            with self.assertRaisesRegex(guest.Deferred, "developer-process"):
+                guest.gate(runtime=False, commit=False)
+            provider.assert_not_called()
+            power.assert_not_called()
+
+    def test_live_dpkg_lock_blocks_and_is_released_by_the_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "lock"
+            code = ("import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.lockf(f,fcntl.LOCK_EX); "
+                    "print('locked',flush=True); sys.stdin.readline()")
+            with subprocess.Popen([sys.executable, "-c", code, str(path)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), "locked")
+                    with self.assertRaises(BlockingIOError), guest.locked(path, dpkg=True, expected_uid=os.getuid()):
+                        self.fail("unreachable")
+                finally:
+                    child.stdin.close()
+            with guest.locked(path, dpkg=True, expected_uid=os.getuid()):
+                self.assertTrue(path.exists())
+
+    def test_new_work_after_commit_releases_the_same_incarnation(self):
+        with patch.object(guest, "identity", return_value=ID), \
+                patch.object(guest, "owner") as gate, \
+                patch.object(guest, "check_processes", side_effect=[None, guest.Deferred("new-build")]), \
+                patch.object(guest, "systemd_properties", return_value={"InvocationID": ID[1], "MainPID": "42"}):
+            with self.assertRaisesRegex(guest.Deferred, "new-build"):
+                guest.gate(runtime=True, commit=True)
+            self.assertEqual(gate.call_args_list, [call("read"), call("commit"), call("release")])
+        with patch.object(guest, "systemd_properties", return_value={"InvocationID": "new", "MainPID": "43"}), \
+                patch.object(guest, "owner") as gate:
+            guest.release(ID)
+            gate.assert_not_called()
+
+    def test_reboot_acceptance_and_failure_restore_prior_gateway(self):
+        def fail_on_power(*args, **kwargs):
+            if "poweroff" in args:
+                raise guest.Deferred("inhibited")
+        with patch.object(guest, "locked", return_value=nullcontext()), \
+                patch.object(guest, "login_fence", return_value=nullcontext()), \
+                patch.object(guest, "gate", return_value=ID), patch.object(guest, "identity", return_value=ID), \
+                patch.object(guest, "command", side_effect=fail_on_power) as cmd:
+            with self.assertRaisesRegex(guest.Deferred, "inhibited"):
+                guest.guest_action("poweroff-for-host")
+            self.assertEqual(cmd.call_args_list, [
+                call(guest.SYSTEMCTL, "stop", guest.GATEWAY, timeout=85),
+                call(guest.SYSTEMCTL, "--check-inhibitors=yes", "--no-block", "poweroff"),
+                call(guest.SYSTEMCTL, "start", "--no-block", guest.GATEWAY),
+            ])
+
+    def test_credentialed_owner_helper_is_never_run_as_root(self):
+        with patch.object(owner.os, "geteuid", return_value=0), \
+                patch.object(owner.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=1001)):
+            self.assertEqual(owner.main("read"), 75)
+        with patch.object(guest.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as run:
+            guest.owner("commit")
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:5], ["/usr/bin/setpriv", "--reuid=kiro-agent", "--regid=kiro-agent",
+                                    "--clear-groups", "--no-new-privs"])
+        self.assertEqual(argv[-3:], ["-I", guest.OWNER_HELPER, "commit"])
+        self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
+
+
+class HostTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        for key, name in (("HOST_FLAG", "needed"), ("RESTORE", "restore"), ("DEFERRED", "deferred"),
+                          ("STATE", "."), ("SSH_CONFIG", "ssh_config")):
+            self.stack.enter_context(patch.object(host, key, self.root / name))
+        (self.root / "known_hosts").write_text("pinned\n")
+        for name in ("locked",):
+            self.stack.enter_context(patch.object(host, name, return_value=nullcontext()))
+        self.local = self.stack.enter_context(patch.object(host, "local"))
+        self.inhibitors = self.stack.enter_context(patch.object(host, "host_inhibitors"))
+        self.remote = self.stack.enter_context(patch.object(host, "remote"))
+        self.state = self.stack.enter_context(patch.object(host, "guest_state", return_value="running"))
+        self.enrolled = self.stack.enter_context(patch.object(host, "enabled_boot", return_value=True))
+
+    def test_guest_cannot_request_host_reboot(self):
+        self.remote.return_value = 0
+        host.run(False)
+        self.assertEqual(self.remote.call_args_list, [call("pending"), call("check", timeout=60),
+                                                     call("guest-reboot", timeout=180)])
+        self.local.assert_not_called()
+
+    def test_confirm_host_flag_fenced_poweroff_and_trusted_domain_state(self):
+        host.HOST_FLAG.touch()
+        self.remote.return_value = 0
+        self.state.side_effect = ["running", "shut off", "shut off"]
+        host.run(False)
+        self.assertEqual(self.remote.call_args_list[-1], call("poweroff-for-host", timeout=180))
+        self.local.assert_called_once_with(host.SERVICE, "--check-inhibitors=yes", "--no-block", "reboot")
+        self.assertFalse(host.RESTORE.exists())
+
+    def test_no_reboot_on_unknown_or_foreign_work(self):
+        host.HOST_FLAG.touch()
+        for code in (75, 255):
+            with self.subTest(code=code):
+                self.remote.side_effect = [0, code]
+                with self.assertRaisesRegex(host.Deferred, "guest-work-or-unknown"):
+                    host.run(False)
+                self.local.assert_not_called()
+        self.state.return_value = "shut off"
+        with self.assertRaisesRegex(host.Deferred, "stopped-guest"):
+            host.run(False)
+
+    def test_read_only_check_does_not_commit_or_reboot(self):
+        host.HOST_FLAG.touch()
+        self.remote.return_value = 0
+        host.run(True)
+        self.assertEqual(self.remote.call_args_list, [call("pending"), call("check", timeout=60)])
+        self.local.assert_not_called()
+        self.assertFalse(host.RESTORE.exists())
+
+    def test_host_inhibitor_precedes_guest_shutdown(self):
+        host.HOST_FLAG.touch()
+        self.remote.return_value = 0
+        self.inhibitors.side_effect = host.Deferred("shutdown-inhibited")
+        with self.assertRaisesRegex(host.Deferred, "shutdown-inhibited"):
+            host.run(False)
+        self.assertNotIn(call("poweroff-for-host", timeout=180), self.remote.call_args_list)
+        self.local.assert_not_called()
+
+    def test_restore_only_after_coordinator_requested_a_guest_shutdown(self):
+        host.RESTORE.touch()
+        self.state.return_value = "shut off"
+        with patch.object(host.subprocess, "run", return_value=Mock(stdout="running")):
+            host.restore_if_needed()
+        self.local.assert_called_once_with("/usr/bin/python3", "-I",
+                                           "/etc/libvirt/qacey-kiro-vm/guard.py", "--boot", timeout=120)
+        self.assertFalse(host.RESTORE.exists())
+        self.local.reset_mock()
+        host.restore_if_needed()
+        self.local.assert_not_called()
+
+    def test_repeat_deferral_keeps_original_age(self):
+        with patch.object(host.time, "time", side_effect=[100, 401, 86600]):
+            self.assertFalse(host.record_deferral())
+            self.assertFalse(host.record_deferral())
+            self.assertTrue(host.record_deferral())
+        self.assertEqual(host.DEFERRED.read_text(), "100\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
