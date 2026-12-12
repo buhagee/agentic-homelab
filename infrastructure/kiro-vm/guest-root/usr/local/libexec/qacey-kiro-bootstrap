@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+umask 077
+test "$(id -un)" = kiro-agent
+legacy="$HOME/.kiro/crew-venv"
+launcher=/etc/qacey-kiro/current/bin/kirocrew
+install -d -m 0700 "$HOME/.kiro/crew" "$HOME/.local/bin"
+if [ ! -e "$HOME/.kiro/crew/config.json" ]; then
+  install -m 0600 /etc/qacey-kiro/initial-config.json "$HOME/.kiro/crew/config.initial"
+  mv "$HOME/.kiro/crew/config.initial" "$HOME/.kiro/crew/config.json"
+fi
+# First boot only. Activation and rollback select already staged environments.
+if [ ! -x "$launcher" ]; then
+  test "$(readlink /etc/qacey-kiro/current)" = "$legacy"
+  /usr/local/libexec/qacey-kiro-stage /etc/qacey-kiro/release.json "$legacy"
+fi
+link="$HOME/.local/bin/kirocrew"
+if [ -e "$link" ] && [ ! -L "$link" ]; then
+  echo "Refusing to replace the existing non-symlink Kiro CLI" >&2
+  exit 1
+fi
+ln -sfn "$launcher" "$link"
+"$launcher" kas install

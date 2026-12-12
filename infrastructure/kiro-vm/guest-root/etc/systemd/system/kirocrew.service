@@ -1,0 +1,29 @@
+[Unit]
+Description=Kiro Crew development gateway
+Wants=network-online.target
+Requires=apparmor.service
+After=network-online.target apparmor.service
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=kiro-agent
+Group=kiro-agent
+WorkingDirectory=/home/kiro-agent/projects
+Environment=HOME=/home/kiro-agent TMPDIR=/var/tmp KIROCREW_BIND=127.0.0.1 KIROCREW_PORT=5476
+Environment=KIROCREW_SERVICE_MANAGED=1
+Environment=PATH=/home/kiro-agent/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=full
+InaccessiblePaths=/home/kiro-admin /root
+ExecStartPre=/usr/local/libexec/qacey-kiro-bootstrap
+ExecStart=/etc/qacey-kiro/current/bin/kirocrew gateway
+ExecStartPost=/usr/local/libexec/qacey-kiro-check-label ${MAINPID}
+Restart=on-failure
+RestartSec=1min
+TimeoutStartSec=45min
+
+[Install]
+WantedBy=multi-user.target

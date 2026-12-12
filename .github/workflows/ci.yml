@@ -18,10 +18,13 @@ concurrency:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    # Match the distro/interpreter used to install the authenticated Kiro wheel.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
@@ -31,7 +34,7 @@ jobs:
       - name: Install backup and VM validation tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends restic libvirt-clients libxml2-utils cloud-init nftables iptables iproute2
+          sudo apt-get install -y --no-install-recommends restic python3-venv apparmor libvirt-clients libxml2-utils cloud-init nftables iptables iproute2
       - name: Validate Kiro guest and network definitions
         working-directory: infrastructure/kiro-vm
         run: |
@@ -40,8 +43,20 @@ jobs:
           virt-xml-validate filter.xml nwfilter
           python3 -I ../../scripts/setup/kiro-vm.py render-seed > "$RUNNER_TEMP/kiro-cloud-init.yml"
           cloud-init schema --config-file "$RUNNER_TEMP/kiro-cloud-init.yml"
+          /usr/sbin/apparmor_parser -Q --skip-cache guest-root/etc/apparmor.d/kirocrew-userns
       - name: Exercise the VM firewall with a disposable virtual network
         run: sudo unshare --net -- /usr/bin/python3 -I scripts/testing/check-kiro-vm-network.py
+      - name: Verify reviewed Kiro release and signed wheel
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null &&
+             git diff --quiet "$BASE_SHA" HEAD -- infrastructure/kiro-vm/release.json \
+               infrastructure/kiro-vm/guest-root/usr/local/libexec/qacey-kiro-stage \
+               scripts/testing/check-kiro-release.py; then
+            exit 0
+          fi
+          /usr/bin/python3 scripts/testing/check-kiro-release.py
       - name: Run all tests
         run: bash scripts/testing/run-all.sh
 
@@ -146,6 +161,7 @@ jobs:
           python3 scripts/testing/check_automerge_policy.py \
             --author "$PR_AUTHOR" \
             --labels "$PR_LABELS" \
+            --base-sha "$merge_base" --head-sha "$HEAD_SHA" \
             --changed-files "$(git diff --name-only "$merge_base" "$HEAD_SHA")"
 
   opencode-smoke:

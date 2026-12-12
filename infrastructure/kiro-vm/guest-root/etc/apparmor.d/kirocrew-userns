@@ -1,0 +1,6 @@
+abi <abi/4.0>,
+include <tunables/global>
+# Path-attach only to the three Kiro entry points. The interpreter is shared.
+profile kirocrew-userns "/{home/kiro-agent/.kiro/crew-venv,opt/qacey-kiro/releases/{a,b}/venv}/bin/kirocrew" flags=(unconfined) {
+  userns,
+}

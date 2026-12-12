@@ -16,6 +16,16 @@ class AutomergePolicyTests(unittest.TestCase):
     def test_renovate_manual_update_passes(self):
         self.assertIsNone(evaluate("renovate[bot]", [], ["versions.env"]))
 
+    def test_kiro_renovate_pin_changes_only_the_runtime_version(self):
+        base = {"version": "0.14.3", "installer_version": "0.14.3", "installer_sha256": "a" * 64}
+        candidate = dict(base, version="0.14.4")
+        paths = ["infrastructure/kiro-vm/release.json"]
+        self.assertIsNone(evaluate("renovate[bot]", [], paths, kiro_base=base, kiro_head=candidate))
+        for change in (dict(candidate, installer_sha256="b" * 64), dict(candidate, version="0.14.2")):
+            self.assertIsNotNone(evaluate("renovate[bot]", [], paths, kiro_base=base, kiro_head=change))
+        self.assertIsNotNone(evaluate("renovate[bot]", [], paths + ["versions.env"],
+                                      kiro_base=base, kiro_head=candidate))
+
     def test_renovate_touching_compose_fails(self):
         self.assertIsNotNone(
             evaluate(
