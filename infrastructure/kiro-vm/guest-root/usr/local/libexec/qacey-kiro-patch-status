@@ -1,0 +1,79 @@
+#!/usr/bin/python3 -I
+"""Return only a bounded exit status over the operator's pinned SSH connection."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+HEALTHY, UNKNOWN, FAILED = range(3)
+DAY = 86400
+POLICY = Path("/etc/apt/apt.conf.d/90qacey-security")
+PERIODIC = Path("/var/lib/apt/periodic")
+RUNTIME = Path("/var/lib/qacey-kiro-maintenance/runtime-status.json")
+
+
+def systemctl_ok(*args):
+    return subprocess.run(["/usr/bin/systemctl", *args], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+
+
+def apt_status(now, installed):
+    first_run = False
+    for unit, stamp in (("apt-daily", "update-stamp"), ("apt-daily-upgrade", "upgrade-stamp")):
+        if not systemctl_ok("is-active", "--quiet", unit + ".timer"):
+            return FAILED
+        if systemctl_ok("is-failed", "--quiet", unit + ".service"):
+            return FAILED
+        try:
+            updated = (PERIODIC / stamp).stat().st_mtime
+        except FileNotFoundError:
+            updated = 0
+        if updated < installed and 0 <= now - installed < 2 * DAY:
+            first_run = True
+        elif not 0 <= now - updated <= 2 * DAY:
+            return FAILED
+    return UNKNOWN if first_run else HEALTHY
+
+
+def runtime_status(now, installed):
+    if not systemctl_ok("is-active", "--quiet", "qacey-kiro-update.timer"):
+        return FAILED
+    if systemctl_ok("is-failed", "--quiet", "qacey-kiro-update.service"):
+        return FAILED
+    try:
+        data = json.loads(RUNTIME.read_text())
+    except FileNotFoundError:
+        return UNKNOWN if 0 <= now - installed < DAY else FAILED
+    if not isinstance(data, dict) or type(data.get("at")) is not int:
+        return FAILED
+    if not 0 <= now - data["at"] <= 2 * DAY:
+        return FAILED
+    state = data.get("status")
+    if state == "deferred":
+        since = data.get("pending_since")
+        if type(since) is not int or not 0 < since <= data["at"] or now - since >= DAY:
+            return FAILED
+        return UNKNOWN
+    if state == "stopped":
+        return UNKNOWN
+    return HEALTHY if state in ("current", "updated") else FAILED
+
+
+def main():
+    now = time.time()
+    installed = POLICY.stat().st_mtime
+    try:
+        apt = apt_status(now, installed)
+    except (OSError, subprocess.TimeoutExpired):
+        apt = FAILED
+    try:
+        runtime = runtime_status(now, installed)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        runtime = FAILED
+    # OpenSSH reserves 255. The host accepts exactly 40..48.
+    return 40 + 3 * apt + runtime
+
+
+if __name__ == "__main__":
+    sys.exit(main())

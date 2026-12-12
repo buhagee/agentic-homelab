@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Install a signed Kiro release in an inactive venv as an unprivileged identity."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def read_release(path):
+    release = json.loads(Path(path).read_bytes())
+    if not isinstance(release, dict) or set(release) != {"version", "installer_version", "installer_sha256"}:
+        raise ValueError("Expected Kiro release version and pinned installer")
+    for key in ("version", "installer_version"):
+        if not isinstance(release[key], str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}", release[key]):
+            raise ValueError(f"Invalid {key}")
+    if not isinstance(release["installer_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", release["installer_sha256"]):
+        raise ValueError("Invalid installer checksum")
+    return release
+
+
+def stage(release, venv, scratch):
+    if os.geteuid() == 0:
+        raise PermissionError("Kiro installation requires an unprivileged user")
+    if not venv.is_absolute() or not scratch.is_absolute():
+        raise ValueError("Expected absolute install and scratch directories")
+    fs = subprocess.check_output(["/usr/bin/findmnt", "-no", "FSTYPE", "--target", scratch], text=True).strip()
+    if not fs or fs in {"tmpfs", "ramfs"}:
+        raise ValueError("Crew requires disk-backed scratch space")
+    if min(shutil.disk_usage(scratch).free, shutil.disk_usage(venv.parent).free) < 4 * 1024**3:
+        raise ValueError("Kiro installation needs 4 GiB free on the runtime and scratch filesystems")
+    with tempfile.TemporaryDirectory(prefix="qacey-kiro-install.", dir=scratch) as work:
+        tmp = Path(work)
+        home = tmp / "install-home"
+        home.mkdir(mode=0o700)
+        env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
+               "KIROCREW_VENV": str(venv), "PIP_NO_INPUT": "1", "LANG": "C.UTF-8"}
+        if shutil.which("pipx", path=env["PATH"]):
+            # The vendor selects pipx merely by its presence. Keep a runner
+            # or later guest package from redirecting this managed-venv install.
+            tools = tmp / "tools"
+            tools.mkdir()
+            for tool in Path("/usr/bin").iterdir():
+                if tool.name != "pipx" and tool.is_file():
+                    (tools / tool.name).symlink_to(tool)
+            env["PATH"] = str(tools)
+        version = release["installer_version"]
+        installer = tmp / "cli.sh"
+        subprocess.run(["/usr/bin/curl", "-q", "--fail", "--silent", "--show-error",
+                        "--proto", "=https", "--proto-redir", "=https", "--location",
+                        "--retry", "3", "--max-time", "90", "--max-filesize", "1048576",
+                        "--output", installer,
+                        f"https://raw.githubusercontent.com/kirodotdev/KiroCrew/v{version}/cli.sh"],
+                       env=env, check=True)
+        if hashlib.sha256(installer.read_bytes()).hexdigest() != release["installer_sha256"]:
+            raise ValueError("Kiro installer SHA-256 mismatch")
+        # The pinned bootstrap verifies the immutable stable version's signed
+        # manifest and wheel SHA. Keep all installer markers out of live Crew state.
+        subprocess.run(["/bin/sh", installer, "--channel", "stable", "--version", release["version"],
+                        "--system-python", "--no-kas"], cwd=work, env=env, check=True)
+        observed = subprocess.check_output([venv / "bin/kirocrew", "--version"], env=env, text=True)
+        if observed.strip() != "kirocrew " + release["version"]:
+            raise ValueError("Installed wheel version did not match the release")
+
+
+if __name__ == "__main__":
+    stage(read_release(sys.argv[1]), Path(sys.argv[2]), Path("/var/tmp"))

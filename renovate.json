@@ -21,6 +21,20 @@
         "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[^\\s]+) packageName=(?<packageName>[^\\s]+)(?: versioning=(?<versioning>[a-z-]+))?(?: extractVersion=(?<extractVersion>[^\\s]+))?\\r?\\n[A-Z0-9_]+=(?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
       ],
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}docker{{/if}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Track stable Kiro Crew wheels installed in the isolated guest",
+      "managerFilePatterns": [
+        "/^infrastructure\\/kiro-vm\\/release\\.json$/"
+      ],
+      "matchStrings": [
+        "\"version\"\\s*:\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "kirodotdev/KiroCrew",
+      "versioningTemplate": "semver",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
     }
   ],
   "packageRules": [
@@ -122,6 +136,23 @@
       "automerge": false,
       "addLabels": [
         "major"
+      ]
+    },
+    {
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchPackageNames": [
+        "kirodotdev/KiroCrew"
+      ],
+      "minimumReleaseAge": "2 days",
+      "automerge": true,
+      "addLabels": [
+        "kiro-runtime"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
       ]
     }
   ],

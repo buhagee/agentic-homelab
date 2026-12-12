@@ -56,6 +56,18 @@
     "deploy": "scripts/maintenance/platform-healthcheck.sh",
     "reason": "Runs platform code delivered from this repository."
   },
+  "infrastructure/kiro-vm/guest-root/etc/systemd/system/kirocrew.service": {
+    "deploy": "infrastructure/kiro-vm/release.json",
+    "reason": "The guest installs the stable signed wheel selected by its separately reviewed Kiro release manifest."
+  },
+  "infrastructure/kiro-vm/guest-root/etc/systemd/system/qacey-kiro-update.service": {
+    "deploy": "infrastructure/kiro-vm/guest-root/usr/local/sbin/qacey-kiro-update",
+    "reason": "Guest-owned release maintenance code is deployed from this repository."
+  },
+  "infrastructure/kiro-vm/maintenance/qacey-kiro-publish.service": {
+    "deploy": "infrastructure/kiro-vm/maintenance/install-publisher.sh",
+    "reason": "The host publishes the deployed, protected release manifest to its enrolled guest."
+  },
   "infrastructure/kiro-vm/qacey-kiro-vm.service": {
     "deploy": "infrastructure/kiro-vm/install-guard.sh",
     "reason": "Operator-enrolled VM boot and network guard using host libvirt and nftables."

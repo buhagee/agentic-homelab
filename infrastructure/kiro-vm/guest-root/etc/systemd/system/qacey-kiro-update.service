@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply a reviewed Kiro release when the development gateway is idle
+After=network-online.target
+ConditionPathExists=/etc/qacey-kiro/release.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/qacey-kiro-update
+TimeoutStartSec=90min
+UMask=0077

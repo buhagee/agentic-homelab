@@ -36,8 +36,8 @@
   <rule action="accept" direction="out" priority="-679">
     <ip protocol="tcp" srcipaddr="$IP" dstipaddr="192.168.231.1" srcportstart="22" dstmacaddr="52:54:00:4b:49:fe"/>
   </rule>
-  <!-- tcp is a separate conntrack layer, after the Ethernet/IP rules. -->
-  <rule action="drop" direction="out" priority="100"><tcp dstipaddr="192.168.231.1" state="NEW,INVALID"/></rule>
+  <!-- Keep the TAP on the Ethernet filtering layer. The host guard checks
+       conntrack and admits only replies to the operator's SSH connection. -->
   <!-- Keep non-public destinations blocked at the guest TAP as well. -->
   <rule action="drop" direction="out" priority="-650"><ip dstipaddr="0.0.0.0" dstipmask="8"/></rule>
   <rule action="drop" direction="out" priority="-649"><ip dstipaddr="10.0.0.0" dstipmask="8"/></rule>

@@ -1,0 +1,16 @@
+/etc/apparmor.d/kirocrew-userns
+/etc/apt/apt.conf.d/90qacey-security
+/etc/needrestart/conf.d/kiro-crew.conf
+/etc/systemd/system/apt-daily-upgrade.service.d/90-qacey-result.conf
+/etc/systemd/system/apt-daily.service.d/90-qacey-result.conf
+/etc/systemd/system/kirocrew.service
+/etc/systemd/system/qacey-kiro-update.service
+/etc/systemd/system/qacey-kiro-update.timer
+/usr/lib/sysusers.d/qacey-kiro-release.conf
+/usr/local/libexec/qacey-kiro-admission.py
+/usr/local/libexec/qacey-kiro-bootstrap
+/usr/local/libexec/qacey-kiro-owner-gate.py
+/usr/local/libexec/qacey-kiro-patch-status
+/usr/local/libexec/qacey-kiro-stage
+/usr/local/sbin/qacey-kiro-receive-release
+/usr/local/sbin/qacey-kiro-update

@@ -153,11 +153,15 @@ def check(stack):
     expect(guest, "udp", "81.81.81.40", 53, False)
     expect(guest, "udp", "81.81.81.40", 123, True)
     expect(wan, "tcp", "192.168.231.2", 22, False)
-    # Some libvirt setups append an ACCEPT for guest forwarding. It must not
-    # grant egress to an unmarked packet when the native guard is missing.
-    run("/usr/sbin/iptables", "-A", "FORWARD", "-i", "kirobr0", "-j", "ACCEPT")
+    # libvirt can insert an ACCEPT ahead of existing filter-table rules.
+    # The later security-table backstop must still require a fresh guest mark.
+    for chain, direction in (("INPUT", "-i"), ("FORWARD", "-i"), ("FORWARD", "-o")):
+        run("/usr/sbin/iptables", "-I", chain, "1", direction, "kirobr0", "-j", "ACCEPT")
+    expect(guest, "tcp", "81.81.81.40", 443, True)
     run(NFT, "delete", "table", "inet", "qacey_kiro_vm")
     expect(guest, "tcp", "81.81.81.40", 443, False)
+    expect(guest, "tcp", "192.168.231.1", 22, False)
+    expect(wan, "tcp", "192.168.231.2", 22, False)
 
 
 if __name__ == "__main__":

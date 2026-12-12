@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for a deployed Kiro release every fifteen minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target

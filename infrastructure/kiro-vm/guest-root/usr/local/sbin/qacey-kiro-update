@@ -1,0 +1,409 @@
+#!/usr/bin/python3 -I
+"""Apply reviewed Kiro releases to the guest. All vendor code runs unprivileged."""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+
+UNIT = "kirocrew.service"
+ETC = Path("/etc/qacey-kiro")
+DESIRED = ETC / "release.json"
+CURRENT = ETC / "current"
+STATE = Path("/var/lib/qacey-kiro-maintenance")
+STATUS = STATE / "runtime-status.json"
+TRANSACTION = STATE / "runtime-transaction.json"
+LOCK = Path("/run/lock/qacey-kiro-maintenance.lock")
+SLOTS = Path("/opt/qacey-kiro/releases")
+LEGACY = Path("/home/kiro-agent/.kiro/crew-venv")
+TARGETS = {"legacy": LEGACY, "a": SLOTS / "a/venv", "b": SLOTS / "b/venv"}
+GATE = "/usr/local/libexec/qacey-kiro-admission.py"
+STAGE = "/usr/local/libexec/qacey-kiro-stage"
+LABEL = "/usr/local/libexec/qacey-kiro-check-label"
+AGENT = "kiro-agent"
+BUILDER = "kiro-release"
+CLEAN_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/root"}
+ENGINE_CHECK = """
+import subprocess
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.acp import kas_bundle
+a = KiroCrewConfig.load().agent
+if not (a.sandbox == "strict" and not a.sandbox_allow_unsandboxed_exec and a.kas_bundle
+        and a.acp_backend == "kas" and a.approval_mode == "interactive"):
+    raise SystemExit(1)
+engine = kas_bundle.installed_bundle()
+if engine is None:
+    raise SystemExit(1)
+subprocess.run([engine.node_bin, "--version"], check=True, stdout=subprocess.DEVNULL)
+"""
+
+
+def read_json(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("Untrusted release state")
+        raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("Unexpected release state size")
+        return json.loads(raw)
+
+
+def sync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def finish_transaction():
+    TRANSACTION.unlink()
+    sync_dir(STATE)
+
+
+def record(path, obj):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(obj, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchmod(stream.fileno(), 0o644)
+            os.replace(tmp, path)
+            sync_dir(path.parent)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def mark(status, version):
+    previous = read_json(STATUS)
+    now = int(time.time())
+    pending = (previous.get("pending_since") if previous.get("version") == version else 0) or now
+    record(STATUS, {"status": status, "version": version, "at": now,
+                    "pending_since": pending if status in {"deferred", "failed", "rolled_back"} else 0})
+    print(f"Kiro release {version}: {status}", flush=True)
+
+
+def command(argv, *, account=None, timeout=30, output=False, check=True):
+    options = {}
+    env = CLEAN_ENV.copy()
+    if account:
+        identity = pwd.getpwnam(account)
+        if identity.pw_uid == 0 or identity.pw_gid == 0:
+            raise ValueError("Guest runtime and build identities must be unprivileged")
+        options = dict(user=identity.pw_uid, group=identity.pw_gid, extra_groups=[],
+                       umask=0o022 if account == BUILDER else 0o077)
+        env.update(HOME=identity.pw_dir, USER=account, LOGNAME=account, TMPDIR="/var/tmp")
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, cwd="/", text=True,
+                          capture_output=output, timeout=timeout, check=check, **options)
+
+
+def systemctl(*args, **kwargs):
+    return command(["/usr/bin/systemctl", *args], **kwargs)
+
+
+def service():
+    raw = systemctl("show", "-p", "ActiveState,UnitFileState,MainPID", UNIT, output=True).stdout
+    return dict(line.split("=", 1) for line in raw.splitlines())
+
+
+def enabled(state):
+    return state.get("UnitFileState") == "enabled"
+
+
+def serving(state):
+    return enabled(state) and state.get("ActiveState") == "active" and int(state["MainPID"]) > 0
+
+
+def checked_dir(path):
+    attrs = path.lstat()
+    if not stat.S_ISDIR(attrs.st_mode) or attrs.st_uid or attrs.st_mode & 0o022:
+        raise ValueError(f"Untrusted guest administration directory {path}")
+
+
+def initialize():
+    checked_dir(ETC)
+    if not STATE.exists():
+        STATE.mkdir()
+        STATE.chmod(0o755)
+    checked_dir(STATE)
+    command(["/usr/bin/systemd-sysusers", "/usr/lib/sysusers.d/qacey-kiro-release.conf"])
+    for parent in (SLOTS.parent, SLOTS):
+        if not parent.exists():
+            parent.mkdir()
+            parent.chmod(0o755)
+        checked_dir(parent)
+    identity = pwd.getpwnam(BUILDER)
+    for key in ("a", "b"):
+        directory = TARGETS[key].parent
+        if not directory.exists():
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o755)
+            os.chown(directory, identity.pw_uid, identity.pw_gid)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != identity.pw_uid or info.st_mode & 0o022:
+            raise ValueError("Unsafe Kiro staging directory")
+    if not CURRENT.is_symlink() and not CURRENT.exists():
+        CURRENT.symlink_to(LEGACY)
+    current_slot()
+
+
+def current_slot():
+    path = CURRENT.readlink()
+    for name, target in TARGETS.items():
+        if path == target:
+            return name
+    raise ValueError("Unknown active Kiro runtime")
+
+
+def switch(name):
+    tmp = CURRENT.with_name(".next-kiro-runtime")
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(TARGETS[name])
+    os.replace(tmp, CURRENT)
+    sync_dir(CURRENT.parent)
+
+
+def probe(path):
+    connection = http.client.HTTPConnection("127.0.0.1", 5476, timeout=2)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("Gateway is not ready")
+        data = response.read(4097)
+        if len(data) > 4096:
+            raise ValueError("Unexpected gateway diagnostic")
+        return json.loads(data)
+    finally:
+        connection.close()
+
+
+def binary_version(slot):
+    text = command([TARGETS[slot] / "bin/kirocrew", "--version"], account=AGENT, output=True).stdout.strip()
+    match = re.fullmatch(r"kirocrew ([0-9]+\.[0-9]+\.[0-9]+)", text)
+    if not match:
+        raise ValueError("Unexpected Kiro launcher version")
+    return match[1]
+
+
+def health(slot, version, wait=0):
+    end = time.monotonic() + wait
+    while True:
+        try:
+            state = service()
+            if current_slot() != slot or not serving(state):
+                raise ValueError("Kiro service is not active")
+            if probe("/api/health").get("version") != version or probe("/api/ready").get("ready") is not True:
+                raise ValueError("Unexpected running Kiro release or readiness")
+            command([LABEL, state["MainPID"]], output=True)
+            if binary_version(slot) != version:
+                raise ValueError("Unexpected Kiro CLI version")
+            command([TARGETS[slot] / "bin/python", "-I", "-c", ENGINE_CHECK], account=AGENT, output=True)
+            if service() == state:
+                return state
+        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
+            pass
+        if time.monotonic() >= end:
+            raise RuntimeError("Gateway readiness, version, sandbox or engine verification failed")
+        time.sleep(2)
+
+
+def stage(new, release):
+    venv = TARGETS[new]
+    receipt = STATE / f"staged-{new}.json"
+    if read_json(receipt) != release:
+        # Stage exactly the approved input captured for this run even if the
+        # publisher delivers another release while the installer is downloading.
+        intent = STATE / "staging-release.json"
+        record(intent, release)
+        command([STAGE, intent, venv], account=BUILDER, timeout=2700)
+        if binary_version(new) != release["version"]:
+            raise RuntimeError("Candidate version check failed")
+        record(receipt, release)
+    # Installed under the live user's data home beside the old version's KAS
+    # engine. No service restart, sign-in, routing or current-pointer change.
+    command([venv / "bin/kirocrew", "kas", "install"], account=AGENT, timeout=900, output=True)
+    command([venv / "bin/python", "-I", "-c", ENGINE_CHECK], account=AGENT, output=True)
+
+
+def gate(action):
+    return command([GATE, action + "-runtime"], check=False, timeout=90).returncode
+
+
+def rollback(tx):
+    """Recover interrupted cutover too. Never forcibly interrupt an active successor."""
+    state = service()
+    old, new = tx["previous"], tx["candidate"]
+    if current_slot() not in {old, new} or old not in TARGETS or new not in {"a", "b"}:
+        raise ValueError("Unexpected release transaction")
+    if serving(state):
+        # The restart may have failed before the old process stopped, or the
+        # updater may have died immediately after persisting its transaction.
+        try:
+            if probe("/api/health").get("version") == tx["previous_version"]:
+                switch(old)
+                health(old, tx["previous_version"])
+                finish_transaction()
+                return True
+        except (ValueError, OSError, RuntimeError, http.client.HTTPException):
+            pass
+    # An operator can stop or disable the service while a stage runs. Keep
+    # that intent across rollback and leave the last good release selected.
+    if not enabled(state) or state["ActiveState"] == "inactive":
+        switch(old)
+        finish_transaction()
+        return True
+    # An active successor may already have accepted a new job. Get its own
+    # hold before restoring the pointer/restarting. An uncertain gate defers.
+    held = False
+    if state["ActiveState"] == "active":
+        # The old invocation's receipt still exists even after that gateway
+        # exited. Release it before asking the successor for its own idle hold.
+        # The shared maintenance lock prevents another updater owning it.
+        if gate("release") != 0 or gate("acquire") != 0:
+            return False
+        held = True
+    elif state["ActiveState"] not in {"failed", "activating"} or int(state["MainPID"]) != 0:
+        return False
+    try:
+        if service() != state:
+            return False
+        switch(old)
+        if state["ActiveState"] == "failed":
+            systemctl("reset-failed", UNIT)
+            if not enabled(service()):
+                return False
+            systemctl("start", UNIT, timeout=180)
+        else:
+            systemctl("try-restart", UNIT, timeout=180)
+        health(old, tx["previous_version"], wait=120)
+        finish_transaction()
+        return True
+    finally:
+        if held:
+            gate("release")
+
+
+def update(release, *, retry=False, check_only=False):
+    version = release["version"]
+    tx = read_json(TRANSACTION)
+    if tx:
+        if check_only:
+            raise RuntimeError("A previous cutover is pending recovery")
+        # A killed verifier does not prove a safe upgrade. Recover the prior
+        # known good slot first, without cutting any newly admitted work.
+        try:
+            done = rollback(tx)
+        finally:
+            gate("release")
+        if done:
+            record(STATE / "rejected-release.json", tx["release"])
+        mark("rolled_back" if done else "failed", tx["version"])
+        return 1
+
+    state = service()
+    if not serving(state):
+        if check_only:
+            raise RuntimeError("Kiro gateway is not active and enabled")
+        intended_stop = not enabled(state) or state["ActiveState"] in {"inactive", "deactivating"}
+        mark("stopped" if intended_stop else "failed", version)
+        return 0 if intended_stop else 1
+    old = current_slot()
+    old_version = binary_version(old)
+    before = health(old, old_version)
+    if old_version == version:
+        if not check_only:
+            mark("current", version)
+        return 0
+    if check_only:
+        raise RuntimeError("Running Kiro version differs from the reviewed pin")
+    if not retry and read_json(STATE / "rejected-release.json") == release:
+        mark("rolled_back", version)
+        return 1
+    new = "b" if old == "a" else "a"
+    stage(new, release)
+    if read_json(DESIRED) != release or service() != before or gate("acquire") != 0:
+        mark("deferred", version)
+        return 0
+    tx = dict(previous=old, previous_version=old_version, candidate=new, version=version, release=release)
+    try:
+        if service() != before or read_json(DESIRED) != release:
+            mark("deferred", version)
+            return 0
+        record(TRANSACTION, tx)
+        switch(new)
+        try:
+            systemctl("try-restart", UNIT, timeout=180)
+            health(new, version, wait=120)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            done = rollback(tx)
+            if done:
+                record(STATE / "rejected-release.json", release)
+            mark("rolled_back" if done else "failed", version)
+            return 1
+        finish_transaction()
+        record(STATE / "rejected-release.json", {})
+        mark("updated", version)
+        return 0
+    finally:
+        gate("release")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument("--initialize", action="store_true", help="prepare guest runtime paths without starting a service")
+    flags.add_argument("--check", action="store_true", help="verify the desired running release without changing it")
+    flags.add_argument("--retry", action="store_true", help="retry a release previously rolled back")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error("run this manager from the guest administrative account")
+    # A short, root-owned cross-maintenance lock. Do not start a service from
+    # a stale guest/host-reboot idle verdict and do not wait behind a reboot.
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    attrs = os.fstat(fd)
+    if attrs.st_uid or attrs.st_mode & 0o022 or attrs.st_nlink != 1 or not stat.S_ISREG(attrs.st_mode):
+        raise ValueError("Invalid maintenance lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("Another guest maintenance operation holds the lock")
+        return 1 if args.check or args.initialize else 0
+    if args.initialize:
+        initialize()
+        return 0
+    checked_dir(STATE)
+    release = read_json(DESIRED)
+    # Only the unprivileged staging worker consumes installer coordinates.
+    version = release.get("version") if isinstance(release, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}", version):
+        raise ValueError("Invalid reviewed runtime version")
+    try:
+        return update(release, retry=args.retry, check_only=args.check)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        if not args.check:
+            mark("failed", version)
+        # Vendor/adapter stderr may contain sensitive identity data. Report
+        # only the failure category here; service diagnostics stay local.
+        print(f"Kiro runtime verification failed ({type(error).__name__})", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

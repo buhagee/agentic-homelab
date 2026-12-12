@@ -52,7 +52,7 @@ systemctl enable --now qacey-kiro-vm.service
 virsh --connect qemu:///system domstate kiro-dev
 ```
 
-The boot unit applies the guest's firewall rules before starting the network and VM. Leave libvirt's separate autostart flags disabled for both. The installer records libvirt definitions under the root-only management directory and verifies them on a retry. If a definition was edited or an installation stopped between definition and recording, inspect the persistent XML and disk before recovery. Preserve the existing VM and identities. Use `journalctl -u qacey-kiro-vm.service` for boot failures. Shut down the guest before a host-wide firewall flush or replacement. Bring it back through the boot unit after the host networking and firewall are ready.
+The boot unit applies the guest's firewall rules before starting the network and VM. Leave libvirt's separate autostart flags disabled for both. The installer records libvirt definitions under the root-only management directory and verifies them on a retry. If a definition was edited or an installation stopped between definition and recording, inspect the persistent XML and disk before recovery. Preserve the existing VM and identities. Use `journalctl -u qacey-kiro-vm.service` for boot failures. On a previously enrolled host, retain the older filter-table backstops when adding the security-table rules and review existing definition receipts before replacing a persisted filter. Shut down the guest before a host-wide firewall flush or replacement. Bring it back through the boot unit after the host networking and firewall are ready.
 
 To update the list of public management addresses, edit the site file, validate the candidate, and install and apply it atomically to the kernel:
 
@@ -64,11 +64,11 @@ python3 -I /etc/libvirt/qacey-kiro-vm/guard.py --apply
 
 ## Guest management and Codex access
 
-On the first boot, get the guest's **ED25519 SSH host-key fingerprint** from its local serial output. The serial log can contain other private output. Display only host fingerprints and use the one from this VM's current first boot. Run the first SSH connection in the same trusted host terminal, compare the fingerprint at the prompt, then accept it to pin the key.
+Once cloud-init has printed the guest's ED25519 host key and SSH is listening, pin it from the trusted host terminal. The helper compares the private-network SSH key with the key recorded on the local libvirt serial console. It refuses conflicting identities and leaves a prior matching pin intact.
 
 ```sh
-awk '/BEGIN SSH HOST KEY FINGERPRINTS/{key=1} /END SSH HOST KEY FINGERPRINTS/{key=0} key && /SHA256:/ && /\(ED25519\)/' /var/log/libvirt/qemu/kiro-dev-serial.log
-ssh -F /mnt/ssd/kiro-vm/admin/ssh_config -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=ask kiro-dev
+python3 -I scripts/setup/pin-kiro-host.py
+ssh -F /mnt/ssd/kiro-vm/admin/ssh_config kiro-dev
 ```
 
 The login account is `kiro-admin` inside the VM. Complete setup and authenticate as the same user that owns the Crew process. Run these commands in the guest:
@@ -77,8 +77,8 @@ The login account is `kiro-admin` inside the VM. Complete setup and authenticate
 sudo cloud-init status --wait --long
 sudo systemctl status kirocrew.service
 sudo -iu kiro-agent
-~/.local/bin/kirocrew kas login --provider idc --start-url 'https://YOUR-ORGANIZATION.awsapps.com/start' --region YOUR_IDENTITY_CENTER_REGION
-~/.local/bin/kirocrew remote-control status
+/etc/qacey-kiro/current/bin/kirocrew kas login --provider idc --start-url 'https://YOUR-ORGANIZATION.awsapps.com/start' --region YOUR_IDENTITY_CENTER_REGION
+/etc/qacey-kiro/current/bin/kirocrew remote-control status
 ```
 
 Replace the example start URL and region with your own organization settings. Create independent clones under `~/projects`; read each repository's guidance and use one writer per worktree. Configure any publishing identity separately. The guest ships without AWS platform permissions, administrative group membership for `kiro-agent`, host shares or forwarded credentials.
@@ -89,10 +89,35 @@ Replace the example start URL and region with your own organization settings. Cr
 /usr/bin/sudo -n -- /usr/bin/ssh -F /mnt/ssd/kiro-vm/admin/ssh_config -tt kiro-dev sudo -iu kiro-agent
 ```
 
+## Scheduled maintenance
+
+The guest uses Ubuntu’s daily APT timers for security patches. Guest APT automatic reboot is disabled. The guest's `needrestart` policy leaves the Crew gateway running until maintenance can check its work. The host’s existing health monitor reports failed or stale package updates, failed Crew upgrades, and maintenance overdue for 24 hours using its existing incident queue.
+
+After the first SSH host key is pinned, enroll the release publisher from the reviewed host checkout:
+
+```sh
+bash infrastructure/kiro-vm/maintenance/install-publisher.sh
+bash infrastructure/kiro-vm/maintenance/install-reboot.sh --apply
+install -o root -g root -m 0644 /dev/null /etc/libvirt/qacey-kiro-vm/monitor-enabled
+```
+
+Renovate proposes a Crew version in `infrastructure/kiro-vm/release.json`. CI verifies the installer and the signed release artifacts. Every 15 minutes the host publisher checks that the last successfully deployed revision is protected `main` before sending the manifest to the running guest. The guest stages the new runtime, checks Crew's admission gate, switches releases when idle, and verifies readiness. Use the guest's `/usr/local/sbin/qacey-kiro-update --check` for a non-disruptive verification of the installed release. A failed trial rolls back. The updater preserves a deliberately stopped gateway. The publishing timer honors the platform deployment hold.
+
+Host and guest reboot requests share the 02:00 Australia/Sydney window. The coordinator checks package activity, guest sessions, detached jobs, and Crew work before an automatic reboot. It retries deferred work during that window. The read-only host check is `python3 -I /usr/local/lib/qacey-kiro-maintenance/reboot-coordinator.py --check`. A busy or unknown result defers maintenance. Independent critical jobs on the hypervisor should hold a systemd shutdown inhibitor. Inspect timers and the last maintenance runs from the relevant machine:
+
+```sh
+# Host
+systemctl list-timers qacey-maintenance-reboot.timer qacey-kiro-publish.timer
+# Guest
+systemctl list-timers apt-daily.timer apt-daily-upgrade.timer qacey-kiro-update.timer
+systemctl status kirocrew.service
+journalctl -u qacey-kiro-update.service -n 20 --no-pager
+```
+
 ## Verify operation
 
-- Install the regular stable Kiro Crew desktop app on the Mac. Sign in separately through the same organizational Kiro profile and choose the VM under **Remote Crews**. Verify the organization allows relay access. The VM bootstrap pins Crew v0.14.3. [Kiro relay hosting and eligibility](https://github.com/kirodotdev/KiroCrew/blob/v0.14.3/src/kiro_crew/docs/remote-crew.md#hosting-this-crew-on-the-relay)
+- Install the regular stable Kiro Crew desktop app on the Mac. Sign in separately through the same organizational Kiro profile and choose the VM under **Remote Crews**. Verify the organization allows relay access. The VM bootstrap uses the reviewed Crew version in the release manifest. [Kiro relay hosting and eligibility](https://github.com/kirodotdev/KiroCrew/blob/v0.14.3/src/kiro_crew/docs/remote-crew.md#hosting-this-crew-on-the-relay)
 - From the guest, confirm an HTTPS repository read succeeds. Test a known listening lab service from both the host and guest; the host should reach it and the guest should time out. Verify the host can reach only the intended guest management service and that `127.0.0.1:5476/api/ready` responds inside the guest. Confirm that `kiro-agent` has no sudo, Docker, or libvirt membership.
 - Start a harmless checkpointed task from the VM's Crew on a phone hotspot. Put the Mac to sleep, reconnect, and review the task output. In an idle maintenance window test guest reboot and recovery of a disposable checkpointed task. Monitor host available RAM, swap activity and service responsiveness during the first overnight build.
-- For maintenance, confirm active jobs are finished, then use `systemctl stop qacey-kiro-vm.service` to shut down the guest cleanly. Use `systemctl start qacey-kiro-vm.service` to bring it back or `systemctl disable --now qacey-kiro-vm.service` to keep it off across host reboots. Keep the disk and recovery identity for a later restart. Stage signed runtime or guest changes in a disposable guest first; update the version and installer checksum together. Schedule gateway restarts between jobs.
+- For maintenance, confirm active jobs are finished, then use `systemctl stop qacey-kiro-vm.service` to shut down the guest cleanly. Use `systemctl start qacey-kiro-vm.service` to bring it back or `systemctl disable --now qacey-kiro-vm.service` to keep it off across host reboots. Keep the disk and recovery identity for a later restart. Test changes to the bootstrap installer against its reviewed checksum. The runtime version and bootstrap installer version can advance independently.
 - Back up Crew's application snapshot and the project working files to encrypted, operator-controlled storage. The existing platform rsync and offsite size budget do not cover the guest disk. Use `kirocrew snapshot` as the Crew user, preserve unpushed work, and test restoration with the gateway stopped in a disconnected disposable guest. Keep backup credentials outside the development account. [Crew snapshot and restore](https://kiro.dev/docs/crew/features/snapshot/)
