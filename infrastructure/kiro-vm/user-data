@@ -44,7 +44,7 @@ write_files:
           "sandbox": "strict",
           "sandbox_allow_unsandboxed_exec": false,
           "sandbox_allow_no_isolation": false,
-          "max_subagents": 1
+          "max_subagents": 3
         },
         "auto_update": false
       }

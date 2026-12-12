@@ -62,6 +62,7 @@ class KiroGuestTests(unittest.TestCase):
         self.assertFalse(config["agent"]["sandbox_allow_unsandboxed_exec"])
         self.assertEqual(config["agent"]["approval_mode"], "interactive")
         self.assertTrue(config["agent"]["kas_bundle"])
+        self.assertEqual(config["agent"]["max_subagents"], 3)
         self.assertFalse(config["auto_update"])
         for path in ("/usr/local/libexec/qacey-kiro-bootstrap",
                      "/usr/local/libexec/qacey-kiro-check-label",
