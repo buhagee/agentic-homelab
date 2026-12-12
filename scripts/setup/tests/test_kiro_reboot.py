@@ -85,7 +85,10 @@ class GuestTests(unittest.TestCase):
         def fail_on_power(*args, **kwargs):
             if "poweroff" in args:
                 raise guest.Deferred("inhibited")
-        with patch.object(guest, "locked", return_value=nullcontext()), \
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(guest, "RESTART_APP", Path(directory) / "restart"), \
+                patch.object(guest, "systemd_properties", return_value={"ActiveState": "inactive"}), \
+                patch.object(guest, "locked", return_value=nullcontext()), \
                 patch.object(guest, "login_fence", return_value=nullcontext()), \
                 patch.object(guest, "gate", return_value=ID), patch.object(guest, "identity", return_value=ID), \
                 patch.object(guest, "command", side_effect=fail_on_power) as cmd:
@@ -94,8 +97,33 @@ class GuestTests(unittest.TestCase):
             self.assertEqual(cmd.call_args_list, [
                 call(guest.SYSTEMCTL, "stop", guest.GATEWAY, timeout=85),
                 call(guest.SYSTEMCTL, "--check-inhibitors=yes", "--no-block", "poweroff"),
-                call(guest.SYSTEMCTL, "start", "--no-block", guest.GATEWAY),
+                call(guest.SYSTEMCTL, "--no-block", "start", guest.GATEWAY),
             ])
+
+    def test_interrupted_login_fence_rolls_back_and_cancels_its_watchdog(self):
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            for name in ("LOGIN_MARK", "RESTART_APP", "NOLOGIN", "LOCAL_NOLOGIN", "SSH_PAM"):
+                stack.enter_context(patch.object(guest, name, Path(directory) / name))
+            guest.SSH_PAM.write_text("account required pam_nologin.so\n")
+            def action(*args):
+                if args == (guest.SYSTEMCTL, "is-active", guest.LOGIN_UNIT):
+                    return "active"
+                if args == ("/usr/sbin/sshd", "-T"):
+                    return "usepam yes"
+                if args == (guest.SYSTEMCTL, "stop", guest.LOGIN_UNIT):
+                    guest.NOLOGIN.touch()
+                if args == (guest.SYSTEMCTL, "start", guest.LOGIN_UNIT):
+                    guest.NOLOGIN.unlink()
+                return ""
+            commands = stack.enter_context(patch.object(guest, "command", side_effect=action))
+            stack.enter_context(patch.object(guest.subprocess, "run", return_value=Mock(stdout="running")))
+            with self.assertRaises(guest.Deferred), guest.login_fence():
+                self.assertTrue(guest.NOLOGIN.exists())
+                raise guest.Deferred("late-work")
+            self.assertFalse(guest.LOGIN_MARK.exists())
+            self.assertFalse(guest.NOLOGIN.exists())
+            self.assertTrue(any(c.args[0] == "/usr/bin/systemd-run" for c in commands.call_args_list))
+            self.assertTrue(commands.call_args_list[-1].args[-1].endswith(".timer"))
 
     def test_credentialed_owner_helper_is_never_run_as_root(self):
         with patch.object(owner.os, "geteuid", return_value=0), \
@@ -110,6 +138,18 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
 
 
+class InhibitorTests(unittest.TestCase):
+    def test_delay_allowed_shutdown_block_defers_and_unknown_fails_closed(self):
+        def payload(mode):
+            return json.dumps({"type": "a(ssssuu)", "data": [[["shutdown:sleep", "app", "work", mode, 0, 9]]]})
+        with patch.object(host, "local", side_effect=[payload("delay"), payload("block"), "{}"]):
+            host.host_inhibitors()
+            with self.assertRaisesRegex(host.Deferred, "host-shutdown-inhibited"):
+                host.host_inhibitors()
+            with self.assertRaisesRegex(host.Deferred, "host-inhibitors-unknown"):
+                host.host_inhibitors()
+
+
 class HostTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -119,8 +159,7 @@ class HostTests(unittest.TestCase):
                           ("STATE", "."), ("SSH_CONFIG", "ssh_config")):
             self.stack.enter_context(patch.object(host, key, self.root / name))
         (self.root / "known_hosts").write_text("pinned\n")
-        for name in ("locked",):
-            self.stack.enter_context(patch.object(host, name, return_value=nullcontext()))
+        self.stack.enter_context(patch.object(host, "locked", return_value=nullcontext()))
         self.local = self.stack.enter_context(patch.object(host, "local"))
         self.inhibitors = self.stack.enter_context(patch.object(host, "host_inhibitors"))
         self.remote = self.stack.enter_context(patch.object(host, "remote"))

@@ -44,7 +44,7 @@ if [ "$1" = --remove ]; then
         echo "Guest shutdown recovery is pending; inspect before unenrolling." >&2
         exit 1
     fi
-    rm -f -- "$service.d/$name" "$timer.d/$name"
+    rm -f -- "$service.d/$name" "$timer.d/$name" "$state/first-deferred"
 else
     # The service override clears the platform's single reboot-required
     # condition. Never clear other operator-defined safeguards implicitly.

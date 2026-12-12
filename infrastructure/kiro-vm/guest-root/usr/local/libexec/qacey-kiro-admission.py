@@ -25,7 +25,11 @@ FLAG = Path("/run/reboot-required")
 OWNER_HELPER = "/usr/local/libexec/qacey-kiro-owner-gate.py"
 BUSY = 75
 LOGIN_MARK = Path("/run/qacey-kiro-login-fence")
+RESTART_APP = Path("/run/qacey-kiro-restart-gateway")
 LOGIN_UNIT = "systemd-user-sessions.service"
+NOLOGIN = Path("/run/nologin")
+LOCAL_NOLOGIN = Path("/etc/nologin")
+SSH_PAM = Path("/etc/pam.d/sshd")
 
 
 class Deferred(Exception):
@@ -217,13 +221,31 @@ def runtime_fence(action):
             raise
 
 
+def restore_gateway():
+    if not RESTART_APP.exists():
+        return
+    original = tuple(json.loads(RESTART_APP.read_text()))
+    unit = systemd_properties()
+    if unit["ActiveState"] in ("inactive", "deactivating", "failed"):
+        command(SYSTEMCTL, "--no-block", "start", GATEWAY)
+    elif unit["ActiveState"] == "active":
+        release(original)
+    elif unit["ActiveState"] != "activating":
+        raise Deferred("gateway-restore-pending")
+    RESTART_APP.unlink(missing_ok=True)
+
+
 def reopen_logins():
     if not LOGIN_MARK.exists():
         return
     state = subprocess.run([SYSTEMCTL, "is-system-running"], timeout=10, capture_output=True, text=True)
-    if state.stdout.strip() not in ("running", "degraded"):
+    if state.stdout.strip() == "stopping":
         return
+    if state.stdout.strip() not in ("running", "degraded", "starting"):
+        raise Deferred("unknown-login-recovery-state")
+    # Restore operator access even if the gateway needs separate recovery.
     command(SYSTEMCTL, "start", LOGIN_UNIT)
+    restore_gateway()
     LOGIN_MARK.unlink(missing_ok=True)
 
 
@@ -232,11 +254,11 @@ def login_fence():
     # This dedicated guest's only remote Linux login is kiro-admin via PAM.
     # A new login is blocked before the final work census. A transient timer
     # reopens admission if this SSH helper disappears before shutdown.
-    if any(path.exists() for path in (Path("/run/nologin"), Path("/etc/nologin"), LOGIN_MARK)):
+    if any(path.exists() for path in (NOLOGIN, LOCAL_NOLOGIN, LOGIN_MARK, RESTART_APP)):
         raise Deferred("logins-already-inhibited")
     if command(SYSTEMCTL, "is-active", LOGIN_UNIT) != "active":
         raise Deferred("unknown-login-policy")
-    pam = [line.split("#", 1)[0].split() for line in Path("/etc/pam.d/sshd").read_text().splitlines()]
+    pam = [line.split("#", 1)[0].split() for line in SSH_PAM.read_text().splitlines()]
     if not any(row == ["account", "required", "pam_nologin.so"] for row in pam):
         raise Deferred("unknown-ssh-pam-policy")
     if "usepam yes" not in command("/usr/sbin/sshd", "-T").splitlines():
@@ -251,7 +273,7 @@ def login_fence():
         with LOGIN_MARK.open("x") as marker:
             marker.write("guest-maintenance\n")
         command(SYSTEMCTL, "stop", LOGIN_UNIT)
-        if not Path("/run/nologin").is_file():
+        if not NOLOGIN.is_file():
             raise Deferred("login-fence-unconfirmed")
         yield
         committed = True
@@ -278,7 +300,6 @@ def guest_action(action):
         if action == "test-gate":
             release(gateway)
             return
-        stopped = False
         try:
             # Stop the verified invocation within Crew's 120-second committed
             # hold. A slow system shutdown cannot outlive the fence and admit
@@ -286,13 +307,16 @@ def guest_action(action):
             if gateway:
                 if identity() != gateway:
                     raise Deferred("gateway-changed")
+                # Arm guest-local recovery before sending stop. The login-fence
+                # timer can restore the original activity if SSH dies here.
+                with RESTART_APP.open("x") as marker:
+                    json.dump(gateway, marker)
                 command(SYSTEMCTL, "stop", GATEWAY, timeout=85)
-                stopped = True
             power = "poweroff" if action == "poweroff-for-host" else "reboot"
             command(SYSTEMCTL, "--check-inhibitors=yes", "--no-block", power)
         except BaseException:
-            if stopped:
-                command(SYSTEMCTL, "start", "--no-block", GATEWAY)
+            if RESTART_APP.exists():
+                restore_gateway()
             elif gateway:
                 release(gateway)
             raise
@@ -306,6 +330,9 @@ def main(argv):
     if action == "recover-logins":
         reopen_logins()
         return 0
+    if action == "operational":
+        state = subprocess.run([SYSTEMCTL, "is-system-running"], capture_output=True, text=True, timeout=10)
+        return 0 if state.stdout.strip() in ("running", "degraded") and not LOGIN_MARK.exists() else BUSY
     if action == "pending":
         return 0 if FLAG.exists() else 3
     if action in ("acquire-runtime", "release-runtime"):

@@ -88,6 +88,8 @@ def restore_if_needed():
     # The receipt is created only before a host-requested shutdown of a VM
     # observed running and enabled. A new host boot clears /run naturally.
     status = subprocess.run([SERVICE, "is-system-running"], capture_output=True, text=True, timeout=10)
+    if status.stdout.strip() == "stopping":
+        return
     if status.stdout.strip() not in ("running", "degraded"):
         raise Deferred("host-transition")
     if not enabled_boot():
@@ -95,7 +97,7 @@ def restore_if_needed():
         return
     if guest_state() == "shut off":
         local("/usr/bin/python3", "-I", "/etc/libvirt/qacey-kiro-vm/guard.py", "--boot", timeout=120)
-    elif remote("pending") not in (0, 3):
+    elif remote("operational") != 0:
         raise Deferred("guest-shutdown-recovery-pending")
     RESTORE.unlink()
 
@@ -115,7 +117,8 @@ def host_inhibitors():
     reply = json.loads(local("/usr/bin/busctl", "--system", "--json=short", "call",
                              "org.freedesktop.login1", "/org/freedesktop/login1",
                              "org.freedesktop.login1.Manager", "ListInhibitors"))
-    if reply.get("type") != "a(ssssuu)" or not isinstance(reply.get("data"), list) or len(reply["data"]) != 1:
+    if (not isinstance(reply, dict) or reply.get("type") != "a(ssssuu)"
+            or not isinstance(reply.get("data"), list) or len(reply["data"]) != 1):
         raise Deferred("host-inhibitors-unknown")
     locks = reply["data"][0]
     if not isinstance(locks, list):
