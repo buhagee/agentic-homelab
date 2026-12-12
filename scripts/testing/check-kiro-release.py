@@ -30,6 +30,15 @@ def check():
         subprocess.run([cli, "kas", "status"], cwd=work, env=env, check=True)
         check_engine = runpy.run_path(str(ASSETS / "guest-root/usr/local/sbin/qacey-kiro-update"))["ENGINE_CHECK"]
         subprocess.run([venv / "bin/python", "-I", "-c", check_engine], cwd=work, env=env, check=True)
+        admission = runpy.run_path(str(ASSETS / "guest-root/usr/local/libexec/qacey-kiro-admission.py"))
+        resolver_check = (
+            "import hashlib, sys; from importlib.resources import files; "
+            "src=files('kiro_crew.security').joinpath('_child_realpath.py').read_bytes(); "
+            "sys.exit(0 if hashlib.sha256(src).hexdigest() == sys.argv[1] else "
+            "'Review the new Kiro resolver before updating the idle worker fingerprint')"
+        )
+        subprocess.run([venv / "bin/python", "-I", "-c", resolver_check, admission["FILESYSTEM_WORKER"]],
+                       cwd=work, env=env, check=True)
         # Authentication is deliberately absent in this disposable build.
         # Detect loss of the admission contract before promoting a new pin.
         subprocess.run([venv / "bin/python", "-I", "-c",
