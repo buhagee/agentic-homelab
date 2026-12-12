@@ -271,6 +271,30 @@ def idle_gateway_child(base, gateway_pid, roles, uid):
             and args[5].startswith(b"--cloud-config-endpoint="))
 
 
+def user_manager(base):
+    return (os.readlink(base / "exe") in ("/usr/lib/systemd/systemd", "/lib/systemd/systemd")
+            and (base / "comm").read_text().strip() == "systemd"
+            and b"--user" in (base / "cmdline").read_bytes().split(b"\0"))
+
+
+def user_session_infrastructure(base, uid, group):
+    expected = f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope"
+    if group != expected:
+        return False
+    if user_manager(base):
+        return True
+    # On Noble the PAM worker retains systemd-executor as its executable.
+    # It must be the direct child of this UID's real systemd --user manager.
+    if ((base / "comm").read_text().strip() != "(sd-pam)"
+            or os.readlink(base / "exe") not in ("/usr/lib/systemd/systemd-executor",
+                                                "/usr/lib/systemd/systemd", "/lib/systemd/systemd")):
+        return False
+    parent = PROC / str(parent_pid(base))
+    return ((parent / "cgroup").read_text().strip() == "0::" + expected
+            and int((parent / "status").read_text().split("Uid:", 1)[1].split()[0]) == uid
+            and user_manager(parent))
+
+
 def check_processes(gateway, runtime):
     agent_uid = pwd.getpwnam(AGENT).pw_uid
     ancestors = set()
@@ -295,10 +319,8 @@ def check_processes(gateway, runtime):
                 continue
             if uid == agent_uid and gateway and group == "/system.slice/" + GATEWAY and idle_gateway_child(base, gateway[0], roles, uid):
                 continue
-            if group.endswith(f"/user@{uid}.service/init.scope"):
-                # The per-user manager and its PAM worker can linger between logins.
-                if os.readlink(base / "exe") in ("/usr/lib/systemd/systemd", "/lib/systemd/systemd"):
-                    continue
+            if user_session_infrastructure(base, uid, group):
+                continue
             if (uid == agent_uid or 1000 <= uid < 65534 or group.startswith("/user.slice/") or group.startswith("/system.slice/run-")):
                 raise Deferred("developer-process-or-session")
         except FileNotFoundError:

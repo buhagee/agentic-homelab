@@ -66,6 +66,35 @@ class GuestTests(unittest.TestCase):
                     else:
                         self.assertEqual(guest.identity(), ID)
 
+    def test_noble_pam_worker_belongs_to_same_identity_and_real_user_manager(self):
+        group = "/user.slice/user-1000.slice/user@1000.service/init.scope"
+        with tempfile.TemporaryDirectory() as directory, patch.object(guest, "PROC", Path(directory)):
+            parent = guest.PROC / "21"
+            child = guest.PROC / "22"
+            for base, comm, executable in ((parent, "systemd", "systemd"), (child, "(sd-pam)", "systemd-executor")):
+                base.mkdir()
+                (base / "comm").write_text(comm + "\n")
+                (base / "exe").symlink_to("/usr/lib/systemd/" + executable)
+            (child / "stat").write_text("22 ((sd-pam)) S 21 0\n")
+            (parent / "cgroup").write_text("0::" + group + "\n")
+            (parent / "cmdline").write_bytes(b"/usr/lib/systemd/systemd\0--user\0")
+            (parent / "status").write_text("Uid: 1000 1000 1000 1000\n")
+            self.assertTrue(guest.user_session_infrastructure(parent, 1000, group))
+            self.assertTrue(guest.user_session_infrastructure(child, 1000, group))
+            self.assertFalse(guest.user_session_infrastructure(child, 1000, "/unrelated/" + group))
+            (child / "comm").write_text("my-build\n")
+            self.assertFalse(guest.user_session_infrastructure(child, 1000, group))
+            (child / "comm").write_text("(sd-pam)\n")
+            (parent / "cmdline").write_bytes(b"other-service\0")
+            self.assertFalse(guest.user_session_infrastructure(child, 1000, group))
+            (parent / "cmdline").write_bytes(b"systemd\0--user\0")
+            (parent / "status").write_text("Uid: 1001 1001 1001 1001\n")
+            self.assertFalse(guest.user_session_infrastructure(child, 1000, group))
+            (parent / "status").write_text("Uid: 1000 1000 1000 1000\n")
+            (parent / "exe").unlink()
+            (parent / "exe").symlink_to("/usr/bin/unrelated")
+            self.assertFalse(guest.user_session_infrastructure(child, 1000, group))
+
     def test_real_detached_process_defers_before_a_gate_or_power_call(self):
         # Spawn a genuinely detached workload, exposing only its own proc entry
         # and this test's parent chain to the production census.
