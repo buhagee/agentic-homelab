@@ -27,6 +27,11 @@ def guest_file(path):
 
 
 class KiroGuestTests(unittest.TestCase):
+    def test_probe_preserves_namespace_local_capabilities_across_exec(self):
+        probe = guest_file("/usr/local/sbin/qacey-kiro-activate")
+        self.assertLess(probe.index("--reuid=kiro-agent"), probe.index("--user --map-current-user --keep-caps"))
+        self.assertIn("unshare --mount --propagation private", probe)
+
     def test_two_identities_and_loopback_gateway(self):
         seed = SEED.read_text()
         self.assertEqual(seed.count("__OPERATOR_SSH_KEY__"), 1)
