@@ -25,8 +25,13 @@ def parse(raw):
 
 def receive(raw):
     pin = parse(raw)
-    if TARGET.is_file() and parse(TARGET.read_bytes()) == pin:
-        return
+    if TARGET.is_file():
+        try:
+            if parse(TARGET.read_bytes()) == pin:
+                return
+        except ValueError:
+            # A later valid publication repairs a truncated or damaged pin.
+            pass
     with tempfile.NamedTemporaryFile(dir=TARGET.parent, prefix=".release-", delete=False) as tmp:
         name = Path(tmp.name)
         try:

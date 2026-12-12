@@ -92,6 +92,12 @@ class KiroPatchTests(unittest.TestCase):
                 host.FIRST_DEFERRED.write_text(value)
                 self.assertEqual(host.reboot_status(NOW), state)
 
+    def test_host_publisher_failure_counts_as_runtime_failure(self):
+        for timer, result, ready in (("active", "success", True), ("inactive", "success", False),
+                                     ("active", "exit-code", False)):
+            with patch.object(host.subprocess, "check_output", side_effect=[timer, result]):
+                self.assertEqual(host.publisher_ready(), ready)
+
     def test_guest_periodic_configuration(self):
         policy = GUEST / "etc/apt/apt.conf.d/90qacey-security"
         output = subprocess.check_output(["apt-config", "-c", str(policy), "shell",

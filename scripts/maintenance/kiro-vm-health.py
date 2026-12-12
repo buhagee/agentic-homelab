@@ -18,7 +18,7 @@ DETAILS = {
             "Kiro guest Ubuntu updates are failed, stale or disabled. Inspect apt-daily and apt-daily-upgrade."),
     "runtime": ("Kiro runtime maintenance reported a current version.",
                 "Kiro runtime maintenance is pending or the gateway was intentionally stopped.",
-                "Kiro runtime update failed, rolled back, or is overdue. Inspect qacey-kiro-update.service."),
+                "Kiro release publication or update failed, rolled back, or is overdue. Inspect the host publisher and guest updater."),
     "reboot": ("Kiro reboot maintenance has no overdue deferral.",
                "Kiro reboot maintenance is deferred.",
                "Kiro reboot maintenance has been deferred for 24 hours or its host marker is invalid."),
@@ -56,6 +56,17 @@ def guest_status():
     return ("healthy", STATES[apt], STATES[runtime])
 
 
+def publisher_ready():
+    try:
+        timer = subprocess.check_output(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value",
+                                         "qacey-kiro-publish.timer"], timeout=5, text=True)
+        result = subprocess.check_output(["/usr/bin/systemctl", "show", "-p", "Result", "--value",
+                                          "qacey-kiro-publish.service"], timeout=5, text=True)
+        return timer.strip() == "active" and result.strip() == "success"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def main():
     if not ENABLED.is_file():
         return
@@ -63,6 +74,8 @@ def main():
         probe, apt, runtime = guest_status()
     except (OSError, subprocess.TimeoutExpired):
         probe, apt, runtime = ("failed", "unknown", "unknown")
+    if probe == "healthy" and not publisher_ready():
+        runtime = "failed"
     observations = {"probe": probe, "apt": apt, "runtime": runtime, "reboot": reboot_status(time.time())}
     args = []
     for name, status in observations.items():

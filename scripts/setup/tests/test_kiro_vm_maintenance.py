@@ -52,6 +52,9 @@ class MaintenanceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     receiver.receive(invalid)
             self.assertEqual(json.loads(receiver.TARGET.read_bytes()), pin)
+            receiver.TARGET.write_bytes(b"{")
+            receiver.receive(good)
+            self.assertEqual(json.loads(receiver.TARGET.read_bytes()), pin)
 
     def test_publish_requires_an_active_guest_and_deployed_main(self):
         sha = "1" * 40

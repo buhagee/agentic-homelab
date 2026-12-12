@@ -20,6 +20,8 @@ packages:
   - curl
   - git
   - python3-venv
+  - unattended-upgrades
+  - needrestart
 
 write_files:
   - path: /etc/ssh/sshd_config.d/00-qacey-kiro.conf
@@ -81,7 +83,9 @@ write_files:
         /usr/bin/unshare --mount --propagation private /usr/bin/true
       /usr/local/sbin/qacey-kiro-update --initialize
       systemctl daemon-reload
+      systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
       systemctl enable --now kirocrew.service
+      systemctl enable --now qacey-kiro-update.timer
 
 runcmd:
   - [/usr/local/sbin/qacey-kiro-activate]
