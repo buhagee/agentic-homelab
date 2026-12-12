@@ -75,11 +75,12 @@ write_files:
       test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
       /usr/sbin/apparmor_parser -r /etc/apparmor.d/kirocrew-userns
       # Drop guest-root identity BEFORE the actual namespace check. Match
-      # Crew's split user/mount namespace setup including a private mount.
+      # Crew keeps the same child between its two namespace syscalls. Preserve
+      # its namespace-local capabilities across the extra exec in this probe.
       cd /
       /usr/bin/aa-exec -p kirocrew-userns -- \
         /usr/bin/setpriv --reuid=kiro-agent --regid=kiro-agent --clear-groups \
-        /usr/bin/unshare --user --map-current-user \
+        /usr/bin/unshare --user --map-current-user --keep-caps \
         /usr/bin/unshare --mount --propagation private /usr/bin/true
       /usr/local/sbin/qacey-kiro-update --initialize
       systemctl daemon-reload
