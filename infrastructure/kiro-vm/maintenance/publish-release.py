@@ -2,22 +2,27 @@
 """Pass the release specified by the deployed protected main to the running VM."""
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
 import urllib.request
 
 REPO = "buhagee/agentic-homelab"
-LAST_GOOD = Path("/home/buhagiar/.local/state/qacey-deploy/last-good")
 HOLD = Path("/etc/qacey-deploy/hold")
 UUID = "db723851-602a-4c21-8d50-93b8844be5f6"
 SSH_CONFIG = "/mnt/ssd/kiro-vm/admin/ssh_config"
 
 
 def deployed_sha():
-    with os.fdopen(os.open(LAST_GOOD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
-        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
-            raise ValueError("Deployment marker must be a regular file")
+    operator = subprocess.check_output(["/usr/bin/systemctl", "show", "--property=User", "--value",
+                                        "qacey-deploy-reconcile.service"], text=True, timeout=10).strip()
+    account = pwd.getpwnam(operator)
+    marker = Path(account.pw_dir) / ".local/state/qacey-deploy/last-good"
+    with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != account.pw_uid:
+            raise ValueError("Unexpected deployment marker type or owner")
         sha = src.read(42).strip()
         if not re.fullmatch(b"[a-f0-9]{40}", sha):
             raise ValueError("Invalid deployment marker")
