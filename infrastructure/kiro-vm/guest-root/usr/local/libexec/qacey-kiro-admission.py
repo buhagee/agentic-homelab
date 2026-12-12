@@ -83,19 +83,31 @@ def identity():
     base = PROC / str(pid)
     if int((base / "status").read_text().split("Uid:", 1)[1].split()[0]) != pwd.getpwnam(AGENT).pw_uid:
         raise Deferred("wrong-gateway-owner")
-    listeners = []
-    for proto in ("tcp", "tcp6"):
+    # Linux tcp6 renders addresses as native-endian 32-bit words on this
+    # x86_64 guest. ::1 ends in 01000000. Crew may open both loopbacks.
+    loopbacks = {"tcp": "0100007F:1564", "tcp6": "00000000000000000000000001000000:1564"}
+    listeners = {}
+    for proto, expected in loopbacks.items():
         table = PROC / "net" / proto
         if proto == "tcp6" and not table.exists():
             continue
         for row in table.read_text().splitlines()[1:]:
             fields = row.split()
-            if fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == 5476:
-                listeners.append((fields[1], fields[9]))
-    if len(listeners) != 1 or listeners[0][0] != "0100007F:1564":
+            if fields[3] != "0A" or int(fields[1].rsplit(":", 1)[1], 16) != 5476:
+                continue
+            if fields[1] != expected or proto in listeners:
+                raise Deferred("gateway-listener")
+            listeners[proto] = "socket:[" + fields[9] + "]"
+    if "tcp" not in listeners:
         raise Deferred("gateway-listener")
-    socket_id = "socket:[" + listeners[0][1] + "]"
-    if not any(os.readlink(fd) == socket_id for fd in (base / "fd").iterdir()):
+    owned = set()
+    for fd in (base / "fd").iterdir():
+        try:
+            owned.add(os.readlink(fd))
+        except FileNotFoundError:
+            # Descriptor churn is expected. Every listener still needs a match.
+            continue
+    if not set(listeners.values()) <= owned:
         raise Deferred("gateway-listener-owner")
     return (pid, values["InvocationID"])
 

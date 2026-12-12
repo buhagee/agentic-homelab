@@ -29,6 +29,43 @@ ID = (42, "x" * 32)
 
 
 class GuestTests(unittest.TestCase):
+    def test_verified_loopback_listeners(self):
+        v4 = "0100007F:1564"
+        v6 = "00000000000000000000000001000000:1564"
+        def row(address, inode):
+            return f"0: {address} 0 0A 0 0 0 1001 0 {inode}\n"
+        props = dict(ActiveState="active", SubState="running", MainPID="42",
+                     ControlGroup="/system.slice/kirocrew.service", InvocationID=ID[1])
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            base = Path(directory)
+            (base / "net").mkdir()
+            (base / "42/fd").mkdir(parents=True)
+            (base / "42/status").write_text("Uid: 1001 1001 1001 1001\n")
+            (base / "42/fd/3").symlink_to("socket:[70]")
+            (base / "42/fd/4").symlink_to("socket:[71]")
+            stack.enter_context(patch.object(guest, "PROC", base))
+            stack.enter_context(patch.object(guest, "systemd_properties", return_value=props))
+            stack.enter_context(patch.object(guest.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=1001)))
+            for ipv4, ipv6, reason in [
+                (row(v4, 70), "", None),
+                (row(v4, 70), row(v6, 71), None),
+                ("", row(v6, 71), "gateway-listener"),
+                (row(v4, 70), row(v6, 72), "gateway-listener-owner"),
+                (row(v4, 72), row(v6, 71), "gateway-listener-owner"),
+                (row(v4, 70), row("0" * 32 + ":1564", 71), "gateway-listener"),
+                (row("00000000:1564", 70), row(v6, 71), "gateway-listener"),
+                (row(v4, 70) * 2, row(v6, 71), "gateway-listener"),
+                (row(v4, 70), row(v6, 71) * 2, "gateway-listener"),
+            ]:
+                with self.subTest(ipv4=ipv4, ipv6=ipv6):
+                    (base / "net/tcp").write_text("header\n" + ipv4)
+                    (base / "net/tcp6").write_text("header\n" + ipv6)
+                    if reason:
+                        with self.assertRaisesRegex(guest.Deferred, "^" + reason + "$"):
+                            guest.identity()
+                    else:
+                        self.assertEqual(guest.identity(), ID)
+
     def test_real_detached_process_defers_before_a_gate_or_power_call(self):
         # Spawn a genuinely detached workload, exposing only its own proc entry
         # and this test's parent chain to the production census.
