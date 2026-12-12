@@ -51,6 +51,8 @@ class KiroNetworkTests(unittest.TestCase):
         self.assertEqual(rules[0].find("mac").attrib, {"match": "no", "srcmacaddr": "$MAC"})
         self.assertEqual(rules[-1].attrib, {"action": "drop", "direction": "inout", "priority": "1000"})
         self.assertIsNotNone(rules[-1].find("mac"))
+        # One iptables-layer entry causes libvirt to install a per-TAP ACCEPT.
+        self.assertEqual({child.tag for rule in rules for child in rule}, {"mac", "arp", "ip"})
         covered = []
         for rule in rules:
             match = rule.find("ip")
@@ -138,6 +140,8 @@ class KiroNetworkTests(unittest.TestCase):
             self.assertIn("--comment", command)
             self.assertEqual(command[-2], "-j")
             self.assertEqual("!" in command, command[-1] == "DROP")
+            self.assertEqual(command[command.index("-t") + 1],
+                             "security" if command[-1] == "DROP" else "filter")
         self.assertIn("meta mark set 0x4b49524f accept", (SOURCES / "guard.nft").read_text())
 
     def test_automatic_restore_is_refused_for_kiro_only(self):

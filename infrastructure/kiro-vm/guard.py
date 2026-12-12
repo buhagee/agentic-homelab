@@ -50,14 +50,15 @@ def install_compat_rules():
         ("FORWARD", "-o", "kirobr0", "-d", "192.168.231.2",
          "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "--ctdir", "REPLY"),
     ]
-    entries = [(chain, [*match, *marked, "-j", "ACCEPT"]) for chain, *match in rules]
-    # Unmarked packets from the Kiro bridge must also remain blocked on hosts
-    # with more permissive rules below these, including libvirt's own accepts.
+    entries = [("filter", chain, [*match, *marked, "-j", "ACCEPT"]) for chain, *match in rules]
+    # libvirt or another network manager can insert ACCEPT above any rule in
+    # filter. The security table is a later hook, after both filter and the
+    # native nft mark decision at -10. Preserve older filter backstops in place.
     for chain, side in (("INPUT", "-i"), ("FORWARD", "-i"), ("FORWARD", "-o")):
-        entries.append((chain, [side, "kirobr0", "-m", "mark", "!", "--mark", "0x4b49524f",
+        entries.append(("security", chain, [side, "kirobr0", "-m", "mark", "!", "--mark", "0x4b49524f",
                                 "-m", "comment", "--comment", "qacey-kiro-vm", "-j", "DROP"]))
-    for chain, args in entries:
-        command = ["/usr/sbin/iptables", "-w", "5"]
+    for table, chain, args in entries:
+        command = ["/usr/sbin/iptables", "-w", "5", "-t", table]
         exists = subprocess.run([*command, "-C", chain, *args], capture_output=True)
         if exists.returncode:
             subprocess.run([*command, "-I", chain, "1", *args], check=True)
