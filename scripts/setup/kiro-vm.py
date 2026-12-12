@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare and enroll the opt-in Kiro guest from a reviewed, root-owned checkout."""
 import argparse
+import base64
 import fcntl
 import hashlib
 import ipaddress
@@ -52,6 +53,11 @@ def check_host():
     for name in ("domain.xml", "network.xml", "filter.xml", "user-data", "ssh_config",
                  "install-guard.sh", "guard.py", "guard.nft", "qemu-hook", "qacey-kiro-vm.service"):
         trusted_path(ASSETS / name, stat.S_ISREG)
+    trusted_path(ASSETS / "guest-files.txt", stat.S_ISREG)
+    for source, _ in guest_files():
+        trusted_path(source, stat.S_ISREG)
+        for directory in source.relative_to(ASSETS).parents:
+            trusted_path(ASSETS / directory, stat.S_ISDIR)
 
 
 def image_digest(manifest):
@@ -77,6 +83,29 @@ def verified_image(work):
     return image
 
 
+def guest_files():
+    # Ship only paths explicitly enrolled in the baseline, even in a checkout
+    # containing Python caches or editor files.
+    yield ASSETS / "release.json", Path("/etc/qacey-kiro/release.json")
+    for entry in (ASSETS / "guest-files.txt").read_text().splitlines():
+        target = Path(entry)
+        if not target.is_absolute() or ".." in target.parts or str(target) != entry:
+            raise ValueError(f"Invalid guest file path: {entry}")
+        yield ASSETS / "guest-root" / target.relative_to("/"), target
+
+
+def render_seed(template, key):
+    if template.count("write_files:\n") != 1 or template.count("__OPERATOR_SSH_KEY__") != 1:
+        raise ValueError("Ambiguous cloud-init seed template.")
+    entries = []
+    for source, target in guest_files():
+        mode = "0755" if source.stat().st_mode & stat.S_IXUSR else "0644"
+        content = base64.b64encode(source.read_bytes()).decode("ascii")
+        entries.append(f"  - path: {target}\n    owner: root:root\n    permissions: '{mode}'\n"
+                       f"    encoding: b64\n    content: {content}\n")
+    return template.replace("write_files:\n", "write_files:\n" + "".join(entries)).replace("__OPERATOR_SSH_KEY__", key)
+
+
 def prepare():
     if VM.exists() or VM.is_symlink():
         raise ValueError(f"Storage already exists at {VM}; inspect it before proceeding.")
@@ -97,7 +126,7 @@ def prepare():
             "-f", admin / "id_ed25519")
         (admin / "ssh_config").write_text((ASSETS / "ssh_config").read_text())
         key = " ".join((admin / "id_ed25519.pub").read_text().split()[:2])
-        (work / "user-data").write_text(template.replace("__OPERATOR_SSH_KEY__", key))
+        (work / "user-data").write_text(render_seed(template, key))
         (work / "meta-data").write_text("instance-id: kiro-dev-v1\nlocal-hostname: kiro-dev\n")
         run("cloud-localds", ready / "seed.iso", work / "user-data", work / "meta-data")
         run("qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", image, ready / "disk.qcow2")
@@ -185,9 +214,12 @@ def enroll(blocked_cidrs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", choices=("plan", "prepare", "enroll"), default="plan")
+    parser.add_argument("action", nargs="?", choices=("plan", "render-seed", "prepare", "enroll"), default="plan")
     parser.add_argument("--blocked-cidrs", type=Path)
     args = parser.parse_args()
+    if args.action == "render-seed":
+        print(render_seed((ASSETS / "user-data").read_text(), "__OPERATOR_SSH_KEY__"), end="")
+        return
     if args.action == "plan":
         print(f"kiro-dev: 16 GiB RAM, 2 vCPUs, 64 GiB disk under {VM}, {SUBNET}.")
         print("prepare creates new storage. enroll defines the guest and its guarded network.")

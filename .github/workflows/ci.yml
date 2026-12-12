@@ -38,7 +38,8 @@ jobs:
           virt-xml-validate domain.xml domain
           virt-xml-validate network.xml network
           virt-xml-validate filter.xml nwfilter
-          cloud-init schema --config-file user-data
+          python3 -I ../../scripts/setup/kiro-vm.py render-seed > "$RUNNER_TEMP/kiro-cloud-init.yml"
+          cloud-init schema --config-file "$RUNNER_TEMP/kiro-cloud-init.yml"
       - name: Exercise the VM firewall with a disposable virtual network
         run: sudo unshare --net -- /usr/bin/python3 -I scripts/testing/check-kiro-vm-network.py
       - name: Run all tests

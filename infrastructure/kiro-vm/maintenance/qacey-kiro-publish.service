@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish the deployed Kiro release pin to the running guest
+After=network-online.target qacey-kiro-vm.service
+ConditionPathExists=/mnt/ssd/kiro-vm/admin/known_hosts
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/qacey-kiro-maintenance/publish-release.py
+TimeoutStartSec=2min
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes

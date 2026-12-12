@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+"""Atomically publish reviewed release data in the guest."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+TARGET = Path("/etc/qacey-kiro/release.json")
+
+
+def parse(raw):
+    if len(raw) > 1024:
+        raise ValueError("Oversized Kiro release manifest")
+    manifest = json.loads(raw)
+    if set(manifest) != {"version", "installer_version", "installer_sha256"}:
+        raise ValueError("Unexpected Kiro release manifest keys")
+    for key, value in manifest.items():
+        pattern = r"[0-9a-f]{64}" if key == "installer_sha256" else r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise ValueError("Invalid Kiro release pin")
+    return manifest
+
+
+def receive(raw):
+    pin = parse(raw)
+    if TARGET.is_file() and parse(TARGET.read_bytes()) == pin:
+        return
+    with tempfile.NamedTemporaryFile(dir=TARGET.parent, prefix=".release-", delete=False) as tmp:
+        name = Path(tmp.name)
+        try:
+            tmp.write((json.dumps(pin, sort_keys=True) + "\n").encode())
+            tmp.flush()
+            os.fchmod(tmp.fileno(), 0o644)
+            os.fsync(tmp.fileno())
+            os.replace(name, TARGET)
+        finally:
+            name.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    receive(sys.stdin.buffer.read(1025))
