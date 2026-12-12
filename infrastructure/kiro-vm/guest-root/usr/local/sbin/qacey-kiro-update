@@ -273,7 +273,10 @@ def rollback(tx):
     # hold before restoring the pointer/restarting. An uncertain gate defers.
     held = False
     if state["ActiveState"] == "active":
-        if gate("acquire") != 0:
+        # The old invocation's receipt still exists even after that gateway
+        # exited. Release it before asking the successor for its own idle hold.
+        # The shared maintenance lock prevents another updater owning it.
+        if gate("release") != 0 or gate("acquire") != 0:
             return False
         held = True
     elif state["ActiveState"] not in {"failed", "activating"} or int(state["MainPID"]) != 0:
@@ -305,7 +308,10 @@ def update(release, *, retry=False, check_only=False):
             raise RuntimeError("A previous cutover is pending recovery")
         # A killed verifier does not prove a safe upgrade. Recover the prior
         # known good slot first, without cutting any newly admitted work.
-        done = rollback(tx)
+        try:
+            done = rollback(tx)
+        finally:
+            gate("release")
         if done:
             record(STATE / "rejected-release.json", tx["release"])
         mark("rolled_back" if done else "failed", tx["version"])

@@ -33,6 +33,7 @@ class ReleaseTests(unittest.TestCase):
         self.running = "1.2.3"
         self.irrecoverable = False
         self.actions = []
+        self.held = False
         self.deny_gate = False
         self.candidate_bad = False
 
@@ -62,7 +63,10 @@ class ReleaseTests(unittest.TestCase):
 
     def gate(self, action):
         self.actions.append((action, manager.current_slot()))
-        return 75 if action == "acquire" and self.deny_gate else 0
+        if action == "acquire" and (self.deny_gate or self.held):
+            return 75
+        self.held = action == "acquire"
+        return 0
 
     def systemctl(self, verb, unit, **kwargs):
         self.assertEqual(unit, "kirocrew.service")
@@ -146,7 +150,7 @@ class ReleaseTests(unittest.TestCase):
         self.state["ActiveState"] = "inactive"
         self.assertEqual(manager.update(self.pin), 1)
         self.assertEqual(manager.current_slot(), "legacy")
-        self.assertEqual(self.actions, [])
+        self.assertEqual(self.actions, [("release", "legacy")])
 
     def test_installer_signature_pin_and_digest_fail_closed(self):
         for key, value in (("version", "1.2.3/other"), ("installer_version", "-1.0"),
