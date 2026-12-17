@@ -1,7 +1,10 @@
+import base64
 import importlib.util
 import os
+import re
 import stat
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,9 +14,59 @@ SCRIPT = Path(__file__).resolve().parents[1] / "kiro-vm.py"
 SPEC = importlib.util.spec_from_file_location("kiro_vm", SCRIPT)
 vm = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(vm)
+DESKTOP_KEY = "ssh-ed25519 " + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))).decode()
 
 
 class KiroVmTests(unittest.TestCase):
+    def test_desktop_key_is_opt_in_and_scoped_to_the_dashboard(self):
+        template = (vm.ASSETS / "user-data").read_text()
+        default = vm.render_seed(template, "ssh-ed25519 operator")
+        enabled = vm.render_seed(template, "ssh-ed25519 operator", DESKTOP_KEY)
+        self.assertNotIn("name: kiro-desktop", default)
+        self.assertNotIn(f"- path: {vm.DESKTOP_KEY_PATH}", default)
+        self.assertIn("name: kiro-desktop", enabled)
+        self.assertIn("ssh-ed25519 operator", enabled)
+        for target in (*vm.DESKTOP_GUEST_FILES, vm.DESKTOP_KEY_PATH):
+            self.assertNotIn(f"- path: {target}", default)
+            self.assertIn(f"- path: {target}", enabled)
+        ssh_config = self.seed_file(enabled, vm.DESKTOP_GUEST_FILES[0])
+        self.assertIn("Match User kiro-desktop Address 192.168.231.1", ssh_config)
+        self.assertIn("PermitOpen 127.0.0.1:5476", ssh_config)
+        self.assertIn("AllowTcpForwarding local", ssh_config)
+        self.assertIn("ForceCommand /usr/local/libexec/qacey-kiro-desktop client", ssh_config)
+        self.assertEqual(self.seed_file(enabled, vm.DESKTOP_KEY_PATH).strip(),
+                         'from="192.168.231.1",restrict,port-forwarding,permitopen="127.0.0.1:5476" ' + DESKTOP_KEY)
+
+    @staticmethod
+    def seed_file(seed, path):
+        encoded = re.search(rf"^  - path: {re.escape(path)}\n(?:    [^\n]*\n)*?    content: ([A-Za-z0-9+/=]+)$",
+                            seed, re.MULTILINE).group(1)
+        return base64.b64decode(encoded, validate=True).decode()
+
+    def test_desktop_public_key_rejects_options_and_non_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            key = Path(temp) / "desktop.pub"
+            key.write_text(DESKTOP_KEY + " local comment\n")
+            self.assertEqual(vm.read_desktop_key(key), DESKTOP_KEY)
+            for invalid in ("", DESKTOP_KEY + "\n" + DESKTOP_KEY,
+                            "command=anything " + DESKTOP_KEY, "ssh-ed25519 AAAA", "ssh-ed25519 ???"):
+                key.write_text(invalid)
+                with self.subTest(value=invalid), self.assertRaises(ValueError):
+                    vm.read_desktop_key(key)
+
+    def test_desktop_broker_accepts_version_and_dashboard_token_commands_only(self):
+        broker = runpy.run_path(str(vm.ASSETS / "guest-root/usr/local/libexec/qacey-kiro-desktop"))
+        parse = broker["parse_command"]
+        crew = broker["CREW"]
+        self.assertEqual(parse(f'"{crew}" --version'), (["--version"], {}))
+        args = ["token", "--ttl", "20h", "--port", "5476", "--embed-parent-port", "7100"]
+        self.assertEqual(parse(f'KIROCREW_EMBED_FORWARD_PORT=8100; export KIROCREW_EMBED_FORWARD_PORT; "{crew}" '
+                               + " ".join(args)), (args, {"KIROCREW_EMBED_FORWARD_PORT": "8100"}))
+        for invalid in ("/bin/sh", f'"{crew}" restart', f'"{crew}" token --port 22',
+                        f'"{crew}" token --port 5476 --ttl 24h', f'"{crew}" token --port 5476; /bin/sh'):
+            with self.subTest(command=invalid), self.assertRaises(ValueError):
+                parse(invalid)
+
     def test_domain_resources_and_isolated_interfaces(self):
         xml = ET.parse(vm.ASSETS / "domain.xml")
         self.assertEqual(xml.findtext("memory"), "16384")

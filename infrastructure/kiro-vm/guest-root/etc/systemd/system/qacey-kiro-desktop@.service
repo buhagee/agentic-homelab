@@ -1,0 +1,11 @@
+[Unit]
+Description=Kiro Desktop token request %i
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/qacey-kiro-desktop broker
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+NoNewPrivileges=yes
+RuntimeMaxSec=25

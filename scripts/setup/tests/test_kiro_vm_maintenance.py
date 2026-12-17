@@ -27,13 +27,13 @@ vm = load("kiro_seed", ROOT / "scripts/setup/kiro-vm.py")
 
 class MaintenanceTests(unittest.TestCase):
     def test_seed_includes_the_enrolled_guest_files(self):
-        paths = [str(target) for _, target in vm.guest_files()]
+        paths = [str(target) for _, target in vm.guest_files(include_desktop=True)]
         self.assertEqual(len(paths), len(set(paths)))
         tracked = subprocess.check_output(["git", "ls-files", "infrastructure/kiro-vm/guest-root"],
                                           cwd=ROOT, text=True).splitlines()
         self.assertEqual(set(paths) - {"/etc/qacey-kiro/release.json"},
                          {"/" + str(Path(p).relative_to("infrastructure/kiro-vm/guest-root")) for p in tracked})
-        seed = vm.render_seed((ASSETS / "user-data").read_text(), "test-public-key")
+        seed = vm.render_seed((ASSETS / "user-data").read_text(), "test-public-key", "test-desktop-public-key")
         for path in paths:
             self.assertEqual(seed.count(f"  - path: {path}\n"), 1)
         self.assertEqual(seed.count("test-public-key"), 1)

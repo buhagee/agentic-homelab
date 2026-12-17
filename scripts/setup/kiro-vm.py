@@ -2,6 +2,7 @@
 """Prepare and enroll the opt-in Kiro guest from a reviewed, root-owned checkout."""
 import argparse
 import base64
+import binascii
 import fcntl
 import hashlib
 import ipaddress
@@ -25,6 +26,20 @@ IMAGE = "ubuntu-24.04-server-cloudimg-amd64.img"
 RELEASE = "https://cloud-images.ubuntu.com/releases/noble/release/"
 KEYRING = "/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg"
 VIRSH = ("virsh", "--connect", "qemu:///system")
+DESKTOP_GUEST_FILES = (
+    "/etc/ssh/sshd_config.d/99-qacey-kiro-desktop.conf",
+    "/etc/systemd/system/qacey-kiro-desktop.socket",
+    "/etc/systemd/system/qacey-kiro-desktop@.service",
+    "/usr/local/libexec/qacey-kiro-desktop",
+)
+DESKTOP_KEY_PATH = "/etc/ssh/qacey-kiro-desktop.keys"
+DESKTOP_USER = """  - name: kiro-desktop
+    shell: /bin/sh
+    homedir: /
+    no_create_home: true
+    system: true
+    lock_passwd: true
+"""
 
 
 def run(*args, **kwargs):
@@ -41,7 +56,7 @@ def trusted_path(path, kind, owner=0, private=False):
         raise ValueError(f"Unexpected ownership, type or permissions: {path}")
 
 
-def check_host():
+def check_host(include_desktop=False):
     if os.geteuid() != 0:
         raise ValueError("Run this step in the operator's administrative terminal.")
     if not Path("/dev/kvm").is_char_device():
@@ -54,7 +69,7 @@ def check_host():
                  "install-guard.sh", "guard.py", "guard.nft", "qemu-hook", "qacey-kiro-vm.service"):
         trusted_path(ASSETS / name, stat.S_ISREG)
     trusted_path(ASSETS / "guest-files.txt", stat.S_ISREG)
-    for source, _ in guest_files():
+    for source, _ in guest_files(include_desktop):
         trusted_path(source, stat.S_ISREG)
         for directory in source.relative_to(ASSETS).parents:
             trusted_path(ASSETS / directory, stat.S_ISDIR)
@@ -83,30 +98,65 @@ def verified_image(work):
     return image
 
 
-def guest_files():
+def guest_files(include_desktop=False):
     # Ship only paths explicitly enrolled in the baseline, even in a checkout
     # containing Python caches or editor files.
     yield ASSETS / "release.json", Path("/etc/qacey-kiro/release.json")
-    for entry in (ASSETS / "guest-files.txt").read_text().splitlines():
+    entries = (ASSETS / "guest-files.txt").read_text().splitlines()
+    if include_desktop:
+        entries.extend(DESKTOP_GUEST_FILES)
+    for entry in entries:
         target = Path(entry)
         if not target.is_absolute() or ".." in target.parts or str(target) != entry:
             raise ValueError(f"Invalid guest file path: {entry}")
         yield ASSETS / "guest-root" / target.relative_to("/"), target
 
 
-def render_seed(template, key):
-    if template.count("write_files:\n") != 1 or template.count("__OPERATOR_SSH_KEY__") != 1:
+def read_desktop_key(path, require_root_owner=False):
+    if require_root_owner:
+        for parent in path.absolute().parents:
+            trusted_path(parent, stat.S_ISDIR)
+        trusted_path(path, stat.S_ISREG)
+    else:
+        trusted_path(path, stat.S_ISREG, owner=path.lstat().st_uid)
+    with path.open(encoding="utf-8") as stream:
+        raw = stream.read(4097)
+    lines = raw.splitlines()
+    fields = lines[0].split() if len(lines) == 1 and len(raw) <= 4096 else []
+    if len(fields) < 2 or fields[0] != "ssh-ed25519":
+        raise ValueError("Supply one OpenSSH Ed25519 public key without key options.")
+    try:
+        blob = base64.b64decode(fields[1], validate=True)
+    except binascii.Error as exc:
+        raise ValueError("Invalid Ed25519 public key encoding.") from exc
+    if len(blob) != 51 or not blob.startswith(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"):
+        raise ValueError("Invalid Ed25519 public key structure.")
+    return "ssh-ed25519 " + base64.b64encode(blob).decode("ascii")
+
+
+def seed_file(target, content, mode):
+    encoded = base64.b64encode(content).decode("ascii")
+    return (f"  - path: {target}\n    owner: root:root\n    permissions: '{mode}'\n"
+            f"    encoding: b64\n    content: {encoded}\n")
+
+
+def render_seed(template, key, desktop_key=None):
+    desktop_slot = "# __DESKTOP_SSH_USER__\n"
+    if any(template.count(slot) != 1 for slot in ("write_files:\n", "__OPERATOR_SSH_KEY__", desktop_slot)):
         raise ValueError("Ambiguous cloud-init seed template.")
     entries = []
-    for source, target in guest_files():
+    for source, target in guest_files(desktop_key is not None):
         mode = "0755" if source.stat().st_mode & stat.S_IXUSR else "0644"
-        content = base64.b64encode(source.read_bytes()).decode("ascii")
-        entries.append(f"  - path: {target}\n    owner: root:root\n    permissions: '{mode}'\n"
-                       f"    encoding: b64\n    content: {content}\n")
-    return template.replace("write_files:\n", "write_files:\n" + "".join(entries)).replace("__OPERATOR_SSH_KEY__", key)
+        entries.append(seed_file(target, source.read_bytes(), mode))
+    if desktop_key is not None:
+        key_options = 'from="192.168.231.1",restrict,port-forwarding,permitopen="127.0.0.1:5476"'
+        entries.append(seed_file(DESKTOP_KEY_PATH, f"{key_options} {desktop_key}\n".encode("ascii"), "0644"))
+    return (template.replace(desktop_slot, DESKTOP_USER if desktop_key is not None else "")
+            .replace("write_files:\n", "write_files:\n" + "".join(entries))
+            .replace("__OPERATOR_SSH_KEY__", key))
 
 
-def prepare():
+def prepare(desktop_key=None):
     if VM.exists() or VM.is_symlink():
         raise ValueError(f"Storage already exists at {VM}; inspect it before proceeding.")
     if shutil.disk_usage(SSD).free < 67 * GIB:
@@ -126,7 +176,7 @@ def prepare():
             "-f", admin / "id_ed25519")
         (admin / "ssh_config").write_text((ASSETS / "ssh_config").read_text())
         key = " ".join((admin / "id_ed25519.pub").read_text().split()[:2])
-        (work / "user-data").write_text(render_seed(template, key))
+        (work / "user-data").write_text(render_seed(template, key, desktop_key))
         (work / "meta-data").write_text("instance-id: kiro-dev-v1\nlocal-hostname: kiro-dev\n")
         run("cloud-localds", ready / "seed.iso", work / "user-data", work / "meta-data")
         run("qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", image, ready / "disk.qcow2")
@@ -216,16 +266,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", choices=("plan", "render-seed", "prepare", "enroll"), default="plan")
     parser.add_argument("--blocked-cidrs", type=Path)
+    parser.add_argument("--desktop-key", type=Path, help="opt in to private SSH with one local Ed25519 public key file")
     args = parser.parse_args()
+    if args.desktop_key is not None and args.action not in ("prepare", "render-seed"):
+        parser.error("--desktop-key applies to prepare or render-seed")
     if args.action == "render-seed":
-        print(render_seed((ASSETS / "user-data").read_text(), "__OPERATOR_SSH_KEY__"), end="")
+        desktop_key = read_desktop_key(args.desktop_key) if args.desktop_key is not None else None
+        print(render_seed((ASSETS / "user-data").read_text(), "__OPERATOR_SSH_KEY__", desktop_key), end="")
         return
     if args.action == "plan":
         print(f"kiro-dev: 16 GiB RAM, 2 vCPUs, 64 GiB disk under {VM}, {SUBNET}.")
         print("prepare creates new storage. enroll defines the guest and its guarded network.")
         return
     # Serialize concurrent operators; nothing is written by the default preview.
-    check_host()
+    check_host(args.desktop_key is not None)
+    desktop_key = read_desktop_key(args.desktop_key, require_root_owner=True) if args.desktop_key is not None else None
     required = (("curl", "gpgv", "qemu-img", "ssh-keygen", "cloud-localds")
                 if args.action == "prepare" else ("virsh", "virt-xml-validate", "xmllint", "ip",
                                                   "nft", "iptables", "systemctl"))
@@ -236,7 +291,7 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "prepare":
-            prepare()
+            prepare(desktop_key)
         else:
             enroll(args.blocked_cidrs)
     finally:

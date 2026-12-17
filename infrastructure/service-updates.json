@@ -60,6 +60,10 @@
     "deploy": "infrastructure/kiro-vm/release.json",
     "reason": "The guest installs the stable signed wheel selected by its separately reviewed Kiro release manifest."
   },
+  "infrastructure/kiro-vm/guest-root/etc/systemd/system/qacey-kiro-desktop@.service": {
+    "deploy": "scripts/setup/kiro-vm.py",
+    "reason": "The opt-in Kiro VM seed supplies the Desktop token helper and its socket."
+  },
   "infrastructure/kiro-vm/guest-root/etc/systemd/system/qacey-kiro-update.service": {
     "deploy": "infrastructure/kiro-vm/guest-root/usr/local/sbin/qacey-kiro-update",
     "reason": "Guest-owned release maintenance code is deployed from this repository."

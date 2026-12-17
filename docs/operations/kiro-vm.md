@@ -1,6 +1,6 @@
 # Kiro development VM
 
-The Mac runs its own Crew for design and research. A second Crew runs development jobs on the home server inside `kiro-dev`, an Ubuntu 24.04 LTS KVM guest with 16 GiB of RAM, two vCPUs and a 64 GiB virtual disk. Its dashboard listens on guest loopback. The Mac connects through Kiro's outbound relay. The operator manages sign-in, repository access and any future AWS roles.
+The Mac runs its own Crew for design and research. A second Crew runs development jobs on the home server inside `kiro-dev`, an Ubuntu 24.04 LTS KVM guest with 16 GiB of RAM, two vCPUs and a 64 GiB virtual disk. Its dashboard listens on guest loopback. The Mac connects through Kiro's outbound relay or the optional SSH route through the home server. The operator manages sign-in, repository access and any future AWS roles.
 
 ## Prepare the host
 
@@ -28,6 +28,39 @@ python3 -I scripts/setup/kiro-vm.py prepare
 ```
 
 Preparation checks for at least 67 GiB of available SSD space, verifies Canonical's signed image manifest with the Ubuntu cloud-image keyring, converts the verified image to a standalone disk, and creates a NoCloud seed. A newly generated, VM-specific management private key stays under `/mnt/ssd/kiro-vm/admin/`, accessible only to host root. The seed contains its public key. Repeating preparation refuses to overwrite an existing guest disk.
+
+### Restore private Kiro Desktop SSH access
+
+Before preparing a new guest, save the Mac's Ed25519 **public** key on the home server outside the checkout. From the host operator's administrative terminal, install a copy of the Mac's `.pub` file, then use the `--desktop-key` option on the `prepare` step above:
+
+```sh
+install -d -m 0700 /etc/qacey-kiro-site
+install -o root -g root -m 0600 /path/to/mac-kiro.pub /etc/qacey-kiro-site/desktop.pub
+python3 -I scripts/setup/kiro-vm.py prepare --desktop-key /etc/qacey-kiro-site/desktop.pub
+```
+
+Keep that host-local public key with the site's rebuild inputs. The seed uses it only for the dedicated `kiro-desktop` login. That account accepts the key from the hypervisor's bridge address and forwards only to `127.0.0.1:5476` inside the guest. Its forced command allows Kiro version and dashboard token requests. A local socket gives the token helper access to the running gateway's mount namespace, where it runs Kiro as `kiro-agent`. The SSH login has no shell or sudo access. Omit `--desktop-key` for a guest with only the existing operator SSH login. The setup requires no changes to the guest firewall or public ingress.
+
+After boot, pin the replacement guest's SSH host key from the trusted host terminal using the management procedure below. Obtain its Ed25519 public host key over the pinned management connection:
+
+```sh
+ssh -F /mnt/ssd/kiro-vm/admin/ssh_config kiro-dev cat /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+On the Mac, use the existing home server SSH alias as the jump host. The jump host and guest each choose their own SSH identity. If either needs a non-default key, set `IdentityFile` and `IdentitiesOnly yes` in that host's entry. Test the jump host first with `ssh -o BatchMode=yes -T home-server true`. Load a passphrase-protected key into the Mac's SSH agent before opening Kiro Desktop.
+
+```sshconfig
+Host kiro-dev
+    HostName 192.168.231.2
+    User kiro-desktop
+    ProxyJump home-server
+    BatchMode yes
+    HostKeyAlias kiro-dev-qacey
+    HostKeyAlgorithms ssh-ed25519
+    StrictHostKeyChecking yes
+```
+
+Store the verified public host key under `kiro-dev-qacey` in the Mac's `~/.ssh/known_hosts`. After a guest rebuild, replace the old entry only after verifying the new key. Confirm the connection with `ssh -T kiro-dev /etc/qacey-kiro/current/bin/kirocrew --version`. In Kiro Desktop, add an SSH Remote Crew using alias `kiro-dev`, remote port `5476`, and remote Kiro path `/etc/qacey-kiro/current/bin/kirocrew`. Away from home, the Mac needs a private route to the SSH jump host, such as an existing VPN.
 
 ## Enroll networking and boot
 
