@@ -47,7 +47,7 @@ After boot, pin the replacement guest's SSH host key from the trusted host termi
 ssh -F /mnt/ssd/kiro-vm/admin/ssh_config kiro-dev cat /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-On the Mac, use the existing home server SSH alias as the jump host. Configure the identity corresponding to the public key supplied at preparation time if it differs from the Mac's default SSH identity.
+On the Mac, use the existing home server SSH alias as the jump host. The jump host and guest each choose their own SSH identity. If either needs a non-default key, set `IdentityFile` and `IdentitiesOnly yes` in that host's entry. Test the jump host first with `ssh -o BatchMode=yes -T home-server true`. Load a passphrase-protected key into the Mac's SSH agent before opening Kiro Desktop.
 
 ```sshconfig
 Host kiro-dev
