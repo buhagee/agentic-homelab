@@ -1,0 +1,126 @@
+#!/usr/bin/python3 -I
+"""Serve the Kiro Desktop SSH command for the dedicated guest login."""
+
+import os
+import pwd
+import re
+import shlex
+import socket
+import subprocess
+import sys
+
+
+SOCKET = "/run/qacey-kiro-desktop.sock"
+CREW = "/etc/qacey-kiro/current/bin/kirocrew"
+UNIT = "kirocrew.service"
+MAX_COMMAND = 1024
+
+
+def parse_command(command):
+    command = command.strip()
+    env = {}
+    prefix = re.match(r"KIROCREW_EMBED_FORWARD_PORT=([0-9]{1,5}); export KIROCREW_EMBED_FORWARD_PORT; ", command)
+    if prefix:
+        port = int(prefix[1])
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid embed forward port")
+        env["KIROCREW_EMBED_FORWARD_PORT"] = str(port)
+        command = command[prefix.end():]
+
+    argv = shlex.split(command)
+    if argv == [CREW, "--version"] and not env:
+        return argv[1:], env
+    if argv[:2] != [CREW, "token"] or len(argv) % 2 or len(argv) > 8:
+        raise ValueError("Only Kiro Desktop token and version requests are supported")
+    options = dict(zip(argv[2::2], argv[3::2], strict=True))
+    if len(options) != (len(argv) - 2) // 2 or set(options) - {"--ttl", "--port", "--embed-parent-port"}:
+        raise ValueError("Unsupported Kiro token options")
+    if options.get("--port") != "5476":
+        raise ValueError("The token must be for the Crew gateway port")
+    ttl = re.fullmatch(r"([1-9][0-9]{0,3})([hm])", options.get("--ttl", "20h"))
+    if not ttl or int(ttl[1]) * (60 if ttl[2] == "h" else 1) > 1200:
+        raise ValueError("Invalid Kiro token lifetime")
+    parent = options.get("--embed-parent-port", "")
+    if (parent or env) and (not re.fullmatch(r"[0-9]{1,5}", parent) or not 1 <= int(parent) <= 65535):
+        raise ValueError("Invalid embed parent port")
+    return argv[1:], env
+
+
+def run_crew(argv, embed_env):
+    service = subprocess.run(
+        ["/usr/bin/systemctl", "show", "-p", "MainPID", "-p", "ActiveState", UNIT],
+        capture_output=True, check=True, text=True, timeout=3,
+    )
+    state = dict(line.split("=", 1) for line in service.stdout.splitlines())
+    pid = int(state.get("MainPID", "0"))
+    if state.get("ActiveState") != "active" or pid <= 1:
+        raise ValueError("The Crew gateway is unavailable")
+    crew = pwd.getpwnam("kiro-agent")
+    fd = os.open(f"/proc/{pid}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as status:
+            uid = next(line.split()[1] for line in status if line.startswith("Uid:"))
+        with open(f"/proc/{pid}/cgroup", encoding="utf-8") as cgroup:
+            if int(uid) != crew.pw_uid or f"0::/system.slice/{UNIT}" not in cgroup.read().splitlines():
+                raise ValueError("Unexpected Crew gateway identity")
+        result = subprocess.run(
+            ["/usr/bin/nsenter", f"--mount=/proc/self/fd/{fd}", "--", "/usr/bin/setpriv",
+             f"--reuid={crew.pw_uid}", f"--regid={crew.pw_gid}", "--clear-groups",
+             "--no-new-privs", "--", CREW, *argv],
+            cwd="/", env={"HOME": crew.pw_dir, "USER": crew.pw_name, "LOGNAME": crew.pw_name,
+                          "PATH": "/usr/bin:/bin", **embed_env},
+            pass_fds=(fd,), stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15,
+        )
+        return result.stdout
+    finally:
+        os.close(fd)
+
+
+def broker():
+    raw = sys.stdin.buffer.readline(MAX_COMMAND + 2)
+    try:
+        if not raw.endswith(b"\n") or len(raw) > MAX_COMMAND + 1:
+            raise ValueError("Invalid Kiro Desktop request")
+        command = raw[:-1].decode("ascii")
+        if "\r" in command:
+            raise ValueError("Invalid Kiro Desktop request")
+        argv, env = parse_command(command)
+        result = run_crew(argv, env)
+    except ValueError as exc:
+        print(f"ERROR {exc}")
+    except (OSError, StopIteration, subprocess.SubprocessError):
+        print("ERROR Kiro could not complete the request")
+    else:
+        sys.stdout.buffer.write(b"OK\n" + result)
+
+
+def client():
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "").encode("utf-8")
+    if not command or len(command) > MAX_COMMAND or b"\r" in command or b"\n" in command:
+        print("This SSH login is reserved for Kiro Desktop", file=sys.stderr)
+        return 1
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(23)
+            conn.connect(SOCKET)
+            conn.sendall(command + b"\n")
+            conn.shutdown(socket.SHUT_WR)
+            with conn.makefile("rb") as stream:
+                status = stream.readline(256)
+                if status != b"OK\n":
+                    print(status.decode("utf-8", "replace").strip() or "No reply from Crew", file=sys.stderr)
+                    return 1
+                sys.stdout.buffer.write(stream.read(8192))
+        return 0
+    except OSError:
+        print("Kiro Desktop token service is unavailable", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["broker"] and os.geteuid() == 0:
+        broker()
+    elif sys.argv[1:] == ["client"] and os.geteuid() == pwd.getpwnam("kiro-desktop").pw_uid:
+        raise SystemExit(client())
+    else:
+        raise SystemExit(1)

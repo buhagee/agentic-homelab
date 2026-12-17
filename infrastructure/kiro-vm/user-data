@@ -1,5 +1,5 @@
 #cloud-config
-# Ubuntu 24.04 NoCloud guest. The launcher supplies one validated public key.
+# Ubuntu 24.04 NoCloud guest. The launcher supplies the operator public key.
 disable_root: true
 ssh_pwauth: false
 users:
@@ -12,6 +12,7 @@ users:
   - name: kiro-agent
     shell: /bin/bash
     lock_passwd: true
+# __DESKTOP_SSH_USER__
 package_update: true
 packages:
   - apparmor
@@ -86,6 +87,9 @@ write_files:
       systemctl daemon-reload
       systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
       systemctl enable --now kirocrew.service
+      if test -f /etc/ssh/qacey-kiro-desktop.keys; then
+        systemctl enable --now qacey-kiro-desktop.socket
+      fi
       systemctl enable --now qacey-kiro-update.timer
 
 runcmd:

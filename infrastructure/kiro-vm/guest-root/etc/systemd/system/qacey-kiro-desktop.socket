@@ -1,0 +1,13 @@
+[Unit]
+Description=Kiro Desktop token requests from the dedicated SSH login
+
+[Socket]
+ListenStream=/run/qacey-kiro-desktop.sock
+SocketMode=0660
+SocketGroup=kiro-desktop
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
