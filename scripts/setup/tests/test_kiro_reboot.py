@@ -374,6 +374,17 @@ class StandbyWorkers(unittest.TestCase):
         self.fd(self.child, 98, other, "02")
         self.assertFalse(self.classify(args))
 
+    def test_idle_index_without_the_optional_futex_helper(self):
+        args = self.setup_index()
+        (self.child / "task" / "236").rename(self.tmp / "absent-helper")
+        self.assertTrue(self.classify(args))
+        self.roles.clear()
+        (self.child / "task" / "235/syscall").write_text("running")
+        self.assertFalse(self.classify(args))
+        (self.child / "task" / "235/syscall").write_text("230 0x0")
+        (self.proc / "locks").write_text(self.locks.replace("READ", "WRITE"))
+        self.assertFalse(self.classify(args))
+
     def test_full_census_rejects_unmatched_tracker_pipe(self):
         self.setup_index()
         (self.child / "status").write_text("Uid: " + str(self.uid) + "\n")

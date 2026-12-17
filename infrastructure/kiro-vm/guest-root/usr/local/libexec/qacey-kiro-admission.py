@@ -219,17 +219,20 @@ def idle_index_threads(base):
     # The upstream writer ignores SIGINT and handles SIGTERM to end its loop.
     if not int(status["SigIgn"], 16) & (1 << 1) or not int(status["SigCgt"], 16) & (1 << 14):
         return False
-    waits = []
+    waits = {}
     for thread in (base / "task").iterdir():
         if (thread / "children").read_text().strip():
             return False
         channel = (thread / "wchan").read_text().strip()
         syscall = (thread / "syscall").read_text().split()[0]
-        wait = (channel, syscall)
-        if thread.name == base.name and wait != ("futex_wait_queue", "202"):
-            return False
-        waits.append(wait)
-    return sorted(waits) == [("futex_wait_queue", "202"), ("futex_wait_queue", "202"), ("hrtimer_nanosleep", "230")]
+        waits[thread.name] = (channel, syscall)
+    futex = ("futex_wait_queue", "202")
+    if waits.pop(base.name, None) != futex:
+        return False
+    pause = ("hrtimer_nanosleep", "230")
+    # The Noble guest can have just the main event wait and the sleeping
+    # helper. Some runs also have a second futex waiter.
+    return sorted(waits.values()) in ([pause], [futex, pause])
 
 
 def idle_python_helper(base, parent, args, roles, uid):
